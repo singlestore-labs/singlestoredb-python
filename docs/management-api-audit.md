@@ -400,11 +400,13 @@ usage: array<object>   # nested usage items
 (Inner usage object has `startTime`, `endTime`, `ownerID`, `resourceID`,
 `resourceName`, `resourceType`, `value` — these match `UsageItem`.)
 
-### Bug already noted in PR review
+### Spec and server disagree on `usage`
 
-`BillingUsageItem.from_dict` reads `obj['Usage']` (capital `U`). The actual
-JSON key is lowercase `usage`. **This is a runtime bug.** Fix to
-`obj.get('usage', obj.get('Usage', []))` for safety, or just `obj['usage']`.
+The spec says `usage`, but the live v1 and v2 endpoints both send `Usage`
+(capital `U`). Switching `BillingUsageItem.from_dict` to `obj['usage']` on
+the spec's word broke `Billing.usage()` outright, so it now reads either
+spelling. The inner items really are `ownerID` / `resourceID`, which
+`UsageItem.from_dict` had as `ownerId` / `resourceId` until the same fix.
 
 ### Field coverage on `UsageItem`
 
