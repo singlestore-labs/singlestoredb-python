@@ -80,8 +80,8 @@ class UsageItem:
         out = cls(
             end_time=to_datetime_strict(obj['endTime']),
             start_time=to_datetime_strict(obj['startTime']),
-            owner_id=obj['ownerId'],
-            resource_id=obj['resourceId'],
+            owner_id=obj['ownerID'],
+            resource_id=obj['resourceID'],
             resource_name=obj['resourceName'],
             resource_type=obj['resourceType'],
             value=obj['value'],
@@ -140,10 +140,13 @@ class BillingUsageItem:
         :class:`BillingUsageItem`
 
         """
+        # The server sends ``Usage``; the OpenAPI spec says ``usage``. Read
+        # either, so a server brought in line with its spec still parses.
+        usage = obj['Usage'] if 'Usage' in obj else obj['usage']
         out = cls(
             description=obj['description'],
             metric=str(camel_to_snake(obj['metric'])),
-            usage=[UsageItem.from_dict(x, manager) for x in obj['usage']],
+            usage=[UsageItem.from_dict(x, manager) for x in usage],
         )
         out._manager = manager
         return out

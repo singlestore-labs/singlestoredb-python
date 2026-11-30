@@ -3106,6 +3106,57 @@ class TestFromDatetime(unittest.TestCase):
         self.assertEqual(from_datetime('2026-09-17T13:42:41Z'), '2026-09-17T13:42:41Z')
 
 
+class TestBillingUsage(unittest.TestCase):
+    """``Billing.usage`` must parse what ``GET /billing/usage`` actually
+    returns, which is not quite what the OpenAPI spec describes."""
+
+    #: One item as the live v1 and v2 endpoints return it: ``Usage`` with a
+    #: capital U, ``ownerID`` / ``resourceID``, and Go-formatted times.
+    ITEM = {
+        'description': 'Compute credits consumed per day',
+        'metric': 'ComputeCredit',
+        'Usage': [{
+            'endTime': '2026-12-01 00:00:00 +0000 UTC',
+            'resourceName': 'foobar-2',
+            'resourceType': 'Cluster',
+            'resourceID': 'resource-id',
+            'ownerID': 'owner-id',
+            'startTime': '2026-11-30 00:00:00 +0000 UTC',
+            'value': '0.04',
+        }],
+    }
+
+    def _usage(self, payload):
+        from singlestoredb.management.billing import Billing
+
+        manager = MagicMock()
+        manager._get.return_value.json.return_value = payload
+        return Billing(manager).usage(
+            datetime.datetime(2026, 11, 29), datetime.datetime(2026, 11, 30),
+        )
+
+    def test_parses_the_live_response(self):
+        out = self._usage({'billingUsage': [self.ITEM]})
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].metric, 'compute_credit')
+        [item] = out[0].usage
+        self.assertEqual(item.owner_id, 'owner-id')
+        self.assertEqual(item.resource_id, 'resource-id')
+        self.assertEqual(item.start_time, datetime.datetime(2026, 11, 30))
+        self.assertEqual(item.end_time, datetime.datetime(2026, 12, 1))
+        self.assertEqual(item.value, '0.04')
+
+    def test_metric_with_no_usage(self):
+        out = self._usage({'billingUsage': [dict(self.ITEM, Usage=[])]})
+        self.assertEqual(out[0].usage, [])
+
+    def test_spec_spelling_of_usage_is_accepted(self):
+        item = {k: v for k, v in self.ITEM.items() if k != 'Usage'}
+        item['usage'] = self.ITEM['Usage']
+        out = self._usage({'billingUsage': [item]})
+        self.assertEqual(len(out[0].usage), 1)
+
+
 class TestAdminPassword(unittest.TestCase):
     """The generated admin password must satisfy the API's policy on every
     draw, not merely most of them: a ``secrets.token_urlsafe`` password
