@@ -567,11 +567,13 @@ def from_datetime(
         return None
     if isinstance(obj, str):
         return obj
-    # An aware value would otherwise keep its offset and then get a Z as well.
-    out = _as_naive_utc(obj).isoformat()
-    if not re.search(r'[A-Za-z]$', out):
-        out = f'{out}Z'
-    return out
+    # A date has no tzinfo for _as_naive_utc to read.
+    if not isinstance(obj, datetime.datetime):
+        raise TypeError(f'expected a datetime or str, not {type(obj).__name__}')
+    # An aware value would otherwise keep its offset and then get a Z as well,
+    # and the API rejects fractional seconds with a 400.
+    out = _as_naive_utc(obj).isoformat(timespec='seconds')
+    return f'{out}Z'
 
 
 def vars_to_str(obj: Any, extra: Optional[Dict[str, Any]] = None) -> str:

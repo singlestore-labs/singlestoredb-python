@@ -3105,6 +3105,16 @@ class TestFromDatetime(unittest.TestCase):
     def test_strings_pass_through(self):
         self.assertEqual(from_datetime('2026-09-17T13:42:41Z'), '2026-09-17T13:42:41Z')
 
+    def test_fractional_seconds_are_dropped(self):
+        """``/billing/usage`` answers ``...41.606094Z`` with a 400, so a value
+        straight from ``datetime.now()`` must not carry microseconds."""
+        out = from_datetime(datetime.datetime(2026, 9, 17, 13, 42, 41, 606094))
+        self.assertEqual(out, '2026-09-17T13:42:41Z')
+
+    def test_date_is_rejected(self):
+        with self.assertRaisesRegex(TypeError, 'not date'):
+            from_datetime(datetime.date(2026, 9, 17))
+
 
 class TestBillingUsage(unittest.TestCase):
     """``Billing.usage`` must parse what ``GET /billing/usage`` actually
