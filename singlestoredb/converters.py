@@ -585,6 +585,112 @@ def warn_ns_truncated(name: str) -> None:
     )
 
 
+#
+# Parameter values that can carry nanoseconds: numpy and pandas temporal
+# types. These are formatted as DATETIME and TIME literals, with 9 fraction
+# digits only when the value has digits below a microsecond.
+#
+
+_EPOCH = datetime.datetime(1970, 1, 1)
+
+_NS_PER_UNIT = {
+    'W': 7 * 86400 * 10**9,
+    'D': 86400 * 10**9,
+    'h': 3600 * 10**9,
+    'm': 60 * 10**9,
+    's': 10**9,
+    'ms': 10**6,
+    'us': 10**3,
+    'ns': 1,
+}
+
+
+def _ns_fraction(ns: int) -> str:
+    """Format nanoseconds within a second as a fraction."""
+    if ns % 1000:
+        return f'.{ns:09d}'
+    if ns:
+        return f'.{ns // 1000:06d}'
+    return ''
+
+
+def _ns_datetime_str(obj: datetime.datetime, ns: int) -> str:
+    """Format a datetime's wall-clock seconds, plus ``ns`` nanoseconds."""
+    return f'{obj.year:04}-{obj.month:02}-{obj.day:02} ' \
+        f'{obj.hour:02}:{obj.minute:02}:{obj.second:02}{_ns_fraction(ns)}'
+
+
+def _ns_timedelta_str(ns: int) -> str:
+    """Format a duration in nanoseconds as [-]HH:MM:SS[.fraction]."""
+    sign = '-' if ns < 0 else ''
+    secs, ns = divmod(abs(ns), 10**9)
+    return f'{sign}{secs // 3600:02d}:{secs // 60 % 60:02d}:{secs % 60:02d}' \
+        f'{_ns_fraction(ns)}'
+
+
+def _numpy_ns(obj: Any) -> int:
+    """Return a numpy datetime64 or timedelta64 as integer nanoseconds."""
+    np = get_numpy()
+    unit, count = np.datetime_data(obj.dtype)  # type: ignore
+    if unit in ('Y', 'M') and isinstance(obj, np.datetime64):  # type: ignore
+        obj = obj.astype('datetime64[D]')
+        unit, count = 'D', 1
+    if unit not in _NS_PER_UNIT:
+        raise ValueError(f'unsupported numpy time unit: {obj.dtype}')
+    return int(obj.astype('int64')) * count * _NS_PER_UNIT[unit]
+
+
+def datetime64_to_str(obj: Any) -> Optional[str]:
+    """Format a numpy datetime64 as a DATETIME literal; None for NaT."""
+    np = get_numpy()
+    if np.isnat(obj):  # type: ignore
+        return None
+    secs, ns = divmod(_numpy_ns(obj), 10**9)
+    return _ns_datetime_str(_EPOCH + datetime.timedelta(seconds=secs), ns)
+
+
+def timedelta64_to_str(obj: Any) -> Optional[str]:
+    """Format a numpy timedelta64 as a TIME literal; None for NaT."""
+    np = get_numpy()
+    if np.isnat(obj):  # type: ignore
+        return None
+    return _ns_timedelta_str(_numpy_ns(obj))
+
+
+def timestamp_to_str(obj: Any) -> str:
+    """Format a pandas Timestamp's wall-clock time as a DATETIME literal."""
+    return _ns_datetime_str(obj, obj.microsecond * 1000 + obj.nanosecond)
+
+
+def pd_timedelta_to_str(obj: Any) -> str:
+    """Format a pandas Timedelta as a TIME literal."""
+    return _ns_timedelta_str(
+        ((obj.days * 86400 + obj.seconds) * 10**6 + obj.microseconds) * 1000 +
+        obj.nanoseconds,
+    )
+
+
+def pandas_temporal_encoder(obj: Any) -> Optional[Callable[[Any], Optional[str]]]:
+    """
+    Return the formatter for a pandas Timestamp, Timedelta or NaT.
+
+    The parameter encoders look types up exactly, and importing pandas just to
+    register these would slow down ``import singlestoredb``. If ``obj`` is one
+    of them, pandas is loaded already.
+
+    """
+    pd = sys.modules.get('pandas')
+    if pd is None:
+        return None
+    if obj is pd.NaT:
+        return lambda x: None
+    if type(obj) is pd.Timestamp:
+        return timestamp_to_str
+    if type(obj) is pd.Timedelta:
+        return pd_timedelta_to_str
+    return None
+
+
 def none(x: Any) -> None:
     """
     Return None.
