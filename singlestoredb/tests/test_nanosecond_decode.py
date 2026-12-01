@@ -342,6 +342,35 @@ def test_scale_selects_decoder() -> None:
 
 
 @pytest.mark.parametrize('mode', MODES)
+def test_invalid_values_are_returned_unchanged(mode: str) -> None:
+    rows = [(
+        '2026-02-31 03:04:05.123456789', '2026-13-01 03:04:05.123456789',
+        '12:34:56.12345678x', None, None,
+    )]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _, out = _read(mode, rows)
+    assert out == [rows[0]]
+    assert _truncation_warnings(record) == []
+
+
+@pytest.mark.skipif('accel' not in MODES, reason='C extension is not available')
+def test_accel_parses_ns_natively() -> None:
+    # The default converter selects the extension's own parser; a Python
+    # converter would be called per value instead.
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', NanosecondTruncationWarning)
+        result, rows = _read('accel', [CORPUS[0][0]], results_type='tuples')
+    assert [x[1] for x in result.converters][:3] == [
+        converters.datetime_or_none,
+        converters.datetime_or_none,
+        converters.timedelta_or_none,
+    ]
+    assert rows == [CORPUS[0][1]]
+    assert result._ns_truncated == ['dt9']
+
+
+@pytest.mark.parametrize('mode', MODES)
 def test_warns_once_per_result_set(mode: str) -> None:
     for _ in range(2):
         with warnings.catch_warnings(record=True) as record:

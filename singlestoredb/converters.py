@@ -453,18 +453,21 @@ def datetime_or_none(x: Optional[str]) -> Optional[Union[datetime.datetime, str]
     return datetime_fromisoformat(x)
 
 
-def _split_nanoseconds(obj: str) -> Tuple[str, bool]:
+def _split_nanoseconds(obj: str) -> Optional[Tuple[str, bool]]:
     """
     Drop the fraction digits after the sixth from a temporal value.
 
     Returns the value truncated to microseconds, and whether any of the
-    dropped digits were nonzero.
+    dropped digits were nonzero, or None if they are not all digits.
 
     """
     i = obj.rfind('.')
     if i < 0 or len(obj) - i <= 7:
         return obj, False
-    return obj[:i + 7], obj[i + 7:].strip('0') != ''
+    rest = obj[i + 7:]
+    if not rest.isdigit():
+        return None
+    return obj[:i + 7], rest.strip('0') != ''
 
 
 def datetime_ns_or_none(
@@ -489,11 +492,13 @@ def datetime_ns_or_none(
         return None, False
     if isinstance(x, (bytes, bytearray)):
         x = x.decode('ascii')
-    us, truncated = _split_nanoseconds(x)
-    out = datetime_fromisoformat(us)
+    split = _split_nanoseconds(x)
+    if split is None:
+        return x, False
+    out = datetime_fromisoformat(split[0])
     if isinstance(out, str):
         return x, False
-    return out, truncated and out is not None
+    return out, split[1] and out is not None
 
 
 def timedelta_ns_or_none(
@@ -518,11 +523,13 @@ def timedelta_ns_or_none(
         return None, False
     if isinstance(x, (bytes, bytearray)):
         x = x.decode('ascii')
-    us, truncated = _split_nanoseconds(x)
-    out = timedelta_fromisoformat(us)
+    split = _split_nanoseconds(x)
+    if split is None:
+        return x, False
+    out = timedelta_fromisoformat(split[0])
     if isinstance(out, str):
         return x, False
-    return out, truncated
+    return out, split[1]
 
 
 # Decoders for temporal columns with a scale above 6
