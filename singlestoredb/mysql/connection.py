@@ -1978,6 +1978,14 @@ class MySQLResultSV(MySQLResult):
             ).items() if v is not UNSET
         }
 
+    def _ns_converter(self, field_type, name):
+        """Return the converter for a temporal column with a scale above 6."""
+        if self.connection.results_type in DATAFRAME_RESULTS_TYPES:
+            return None
+        # The extension truncates these itself and records lost digits in
+        # self._ns_truncated, so keep the default to select its parser.
+        return converters.decoders[field_type]
+
     def _read_rowdata_packet(self, *args, **kwargs):
         out = _singlestoredb_accel.read_rowdata_packet(self, False, *args, **kwargs)
         self._warn_ns_truncated()

@@ -185,6 +185,22 @@
      (s)[5] >= '0' && (s)[5] <= '9' && \
      (s)[6] >= '0' && (s)[6] <= '9')
 
+#define CHECK_NANOSECONDS_STR(s, s_l) \
+    ((s_l) == 10 && \
+     (s)[0] == '.' && \
+     (s)[1] >= '0' && (s)[1] <= '9' && \
+     (s)[2] >= '0' && (s)[2] <= '9' && \
+     (s)[3] >= '0' && (s)[3] <= '9' && \
+     (s)[4] >= '0' && (s)[4] <= '9' && \
+     (s)[5] >= '0' && (s)[5] <= '9' && \
+     (s)[6] >= '0' && (s)[6] <= '9' && \
+     (s)[7] >= '0' && (s)[7] <= '9' && \
+     (s)[8] >= '0' && (s)[8] <= '9' && \
+     (s)[9] >= '0' && (s)[9] <= '9')
+
+// Are digits 7-9 of a 9-digit fraction (s points at digit 1) nonzero?
+#define HAS_SUBMICROSECONDS(s) ((s)[6] != '0' || (s)[7] != '0' || (s)[8] != '0')
+
 #define CHECK_MILLISECONDS_STR(s, s_l) \
     ((s_l) == 4 && \
      (s)[0] == '.' && \
@@ -194,6 +210,9 @@
 
 #define CHECK_MICRO_TIME_STR(s, s_l) \
     ((s_l) == 15 && CHECK_TIME_STR(s, 8) && CHECK_MICROSECONDS_STR((s)+8, 7))
+
+#define CHECK_NANO_TIME_STR(s, s_l) \
+    ((s_l) == 18 && CHECK_TIME_STR(s, 8) && CHECK_NANOSECONDS_STR((s)+8, 10))
 
 #define CHECK_MILLI_TIME_STR(s, s_l) \
     ((s_l) == 12 && CHECK_TIME_STR(s, 8) && CHECK_MILLISECONDS_STR((s)+8, 4))
@@ -210,6 +229,12 @@
      ((s)[10] == ' ' || (s)[10] == 'T') && \
      CHECK_MICRO_TIME_STR((s)+11, 15))
 
+#define CHECK_NANO_DATETIME_STR(s, s_l) \
+    ((s_l) == 29 && \
+     CHECK_DATE_STR(s, 10) && \
+     ((s)[10] == ' ' || (s)[10] == 'T') && \
+     CHECK_NANO_TIME_STR((s)+11, 18))
+
 #define CHECK_MILLI_DATETIME_STR(s, s_l) \
     ((s_l) == 23 && \
      CHECK_DATE_STR(s, 10) && \
@@ -219,14 +244,17 @@
 #define CHECK_ANY_DATETIME_STR(s, s_l) \
     (((s_l) == 19 && CHECK_DATETIME_STR(s, s_l)) || \
      ((s_l) == 23 && CHECK_MILLI_DATETIME_STR(s, s_l)) || \
-     ((s_l) == 26 && CHECK_MICRO_DATETIME_STR(s, s_l)))
+     ((s_l) == 26 && CHECK_MICRO_DATETIME_STR(s, s_l)) || \
+     ((s_l) == 29 && CHECK_NANO_DATETIME_STR(s, s_l)))
 
 #define DATETIME_SIZE (19)
 #define DATETIME_MILLI_SIZE (23)
 #define DATETIME_MICRO_SIZE (26)
+#define DATETIME_NANO_SIZE (29)
 
 #define IS_DATETIME_MILLI(s, s_l) ((s_l) == 23)
 #define IS_DATETIME_MICRO(s, s_l) ((s_l) == 26)
+#define IS_DATETIME_NANO(s, s_l) ((s_l) == 29)
 
 #define CHECK_ANY_TIME_STR(s, s_l) \
     (((s_l) == 8 && CHECK_TIME_STR(s, s_l)) || \
@@ -244,10 +272,12 @@
 // 0000-00-00 00:00:00
 // 0000-00-00 00:00:00.000
 // 0000-00-00 00:00:00.000000
+// 0000-00-00 00:00:00.000000000
 #define CHECK_ANY_ZERO_DATETIME_STR(s, s_l) \
     (((s_l) == 19 && CHECK_ZERO_DATETIME_STR(s, s_l)) || \
      ((s_l) == 23 && CHECK_ZERO_MILLI_DATETIME_STR(s, s_l)) || \
-     ((s_l) == 26 && CHECK_ZERO_MICRO_DATETIME_STR(s, s_l)))
+     ((s_l) == 26 && CHECK_ZERO_MICRO_DATETIME_STR(s, s_l)) || \
+     ((s_l) == 29 && CHECK_ZERO_NANO_DATETIME_STR(s, s_l)))
 
 #define CHECK_ZERO_DATETIME_STR(s, s_l) \
     (s_l == 19 && \
@@ -266,6 +296,12 @@
      CHECK_ZERO_DATE_STR(s, 10) && \
      ((s)[10] == ' ' || (s)[10] == 'T') && \
      CHECK_ZERO_MICRO_TIME_STR((s)+11, 15))
+
+#define CHECK_ZERO_NANO_DATETIME_STR(s, s_l) \
+    (s_l == 29 && \
+     CHECK_ZERO_DATE_STR(s, 10) && \
+     ((s)[10] == ' ' || (s)[10] == 'T') && \
+     CHECK_ZERO_NANO_TIME_STR((s)+11, 18))
 
 #define CHECK_ZERO_DATE_STR(s, s_l) \
     (s_l == 10 && ((s)[0] == '0' && (s)[1] == '0' && (s)[2] == '0' && (s)[3] == '0' && \
@@ -286,6 +322,10 @@
      (s)[8] == '.' && (s)[9] == '0' && (s)[10] == '0' && (s)[11] == '0' && \
                       (s)[12] == '0' && (s)[13] == '0' && (s)[14] == '0')
 
+#define CHECK_ZERO_NANO_TIME_STR(s, s_l) \
+    (s_l == 18 && CHECK_ZERO_MICRO_TIME_STR(s, 15) && \
+     (s)[15] == '0' && (s)[16] == '0' && (s)[17] == '0')
+
 
 #define CHECK_TIMEDELTA1_STR(s, s_l) \
     ((s_l) == 7 && \
@@ -303,6 +343,9 @@
 #define CHECK_TIMEDELTA1_MICRO_STR(s, s_l) \
     ((s_l) == 14 && CHECK_TIMEDELTA1_STR(s, 7) && CHECK_MICROSECONDS_STR((s)+7, 7))
 
+#define CHECK_TIMEDELTA1_NANO_STR(s, s_l) \
+    ((s_l) == 17 && CHECK_TIMEDELTA1_STR(s, 7) && CHECK_NANOSECONDS_STR((s)+7, 10))
+
 #define CHECK_TIMEDELTA2_STR(s, s_l) \
     ((s_l) == 8 && \
      (s)[0] >= '0' && (s)[0] <= '9' && \
@@ -313,6 +356,9 @@
 
 #define CHECK_TIMEDELTA2_MICRO_STR(s, s_l) \
     ((s_l) == 15 && CHECK_TIMEDELTA2_STR(s, 8) && CHECK_MICROSECONDS_STR((s)+8, 7))
+
+#define CHECK_TIMEDELTA2_NANO_STR(s, s_l) \
+    ((s_l) == 18 && CHECK_TIMEDELTA2_STR(s, 8) && CHECK_NANOSECONDS_STR((s)+8, 10))
 
 #define CHECK_TIMEDELTA3_STR(s, s_l) \
     ((s_l) == 9 && \
@@ -326,10 +372,13 @@
 #define CHECK_TIMEDELTA3_MICRO_STR(s, s_l) \
     ((s_l) == 16 && CHECK_TIMEDELTA3_STR(s, 9) && CHECK_MICROSECONDS_STR((s)+9, 7))
 
+#define CHECK_TIMEDELTA3_NANO_STR(s, s_l) \
+    ((s_l) == 19 && CHECK_TIMEDELTA3_STR(s, 9) && CHECK_NANOSECONDS_STR((s)+9, 10))
+
 //
-// 0:00:00 / 0:00:00.000 / 0:00:00.000000
-// 00:00:00 / 00:00:00.000 / 00:00:00.000000
-// 000:00:00 / 000:00:00.000 / 000:00:00.000000
+// 0:00:00 / 0:00:00.000 / 0:00:00.000000 / 0:00:00.000000000
+// 00:00:00 / 00:00:00.000 / 00:00:00.000000 / 00:00:00.000000000
+// 000:00:00 / 000:00:00.000 / 000:00:00.000000 / 000:00:00.000000000
 //
 #define CHECK_ANY_TIMEDELTA_STR(s, s_l) \
     (((s_l) > 0 && (s)[0] == '-') ? \
@@ -345,7 +394,10 @@
      CHECK_TIMEDELTA3_MILLI_STR(s, s_l) || \
      CHECK_TIMEDELTA1_MICRO_STR(s, s_l) || \
      CHECK_TIMEDELTA2_MICRO_STR(s, s_l) || \
-     CHECK_TIMEDELTA3_MICRO_STR(s, s_l))
+     CHECK_TIMEDELTA3_MICRO_STR(s, s_l) || \
+     CHECK_TIMEDELTA1_NANO_STR(s, s_l) || \
+     CHECK_TIMEDELTA2_NANO_STR(s, s_l) || \
+     CHECK_TIMEDELTA3_NANO_STR(s, s_l))
 
 #define TIMEDELTA1_SIZE (7)
 #define TIMEDELTA2_SIZE (8)
@@ -356,13 +408,17 @@
 #define TIMEDELTA1_MICRO_SIZE (14)
 #define TIMEDELTA2_MICRO_SIZE (15)
 #define TIMEDELTA3_MICRO_SIZE (16)
+#define TIMEDELTA1_NANO_SIZE (17)
+#define TIMEDELTA2_NANO_SIZE (18)
+#define TIMEDELTA3_NANO_SIZE (19)
 
-#define IS_TIMEDELTA1(s, s_l) ((s_l) == 7 || (s_l) == 11 || (s_l) == 14)
-#define IS_TIMEDELTA2(s, s_l) ((s_l) == 8 || (s_l) == 12 || (s_l) == 15)
-#define IS_TIMEDELTA3(s, s_l) ((s_l) == 9 || (s_l) == 13 || (s_l) == 16)
+#define IS_TIMEDELTA1(s, s_l) ((s_l) == 7 || (s_l) == 11 || (s_l) == 14 || (s_l) == 17)
+#define IS_TIMEDELTA2(s, s_l) ((s_l) == 8 || (s_l) == 12 || (s_l) == 15 || (s_l) == 18)
+#define IS_TIMEDELTA3(s, s_l) ((s_l) == 9 || (s_l) == 13 || (s_l) == 16 || (s_l) == 19)
 
 #define IS_TIMEDELTA_MILLI(s, s_l) ((s_l) == 11 || (s_l) == 12 || (s_l) == 13)
 #define IS_TIMEDELTA_MICRO(s, s_l) ((s_l) == 14 || (s_l) == 15 || (s_l) == 16)
+#define IS_TIMEDELTA_NANO(s, s_l) ((s_l) == 17 || (s_l) == 18 || (s_l) == 19)
 
 #define CHECKRC(x) if ((x) < 0) goto error;
 
@@ -515,6 +571,7 @@ typedef struct {
     PyObject *unbuffered_active;
     PyObject *active_idx;
     PyObject *_state;
+    PyObject *_ns_truncated;
     PyObject *affected_rows;
     PyObject *warning_count;
     PyObject *connection;
@@ -849,6 +906,8 @@ typedef struct {
     int unbuffered; // Are we running in unbuffered mode?
     int is_eof; // Have we hit the eof packet yet?
     int have_numpy; // There is a vector column and numpy was imported
+    int ns_truncated; // Has a value lost nonzero digits below a microsecond?
+    PyObject *py_ns_truncated; // The result's _ns_truncated list
     struct {
         PyObject *_next_seq_id;
         PyObject *rows;
@@ -1065,6 +1124,7 @@ static void State_clear_fields(StateObject *self) {
     Py_CLEAR(self->py_rows);
     Py_CLEAR(self->py_fields);
     Py_CLEAR(self->py_conn);
+    Py_CLEAR(self->py_ns_truncated);
 }
 
 static void State_dealloc(PyObject *py_self) {
@@ -1162,6 +1222,11 @@ static int State_init(PyObject *py_self, PyObject *args, PyObject *kwds) {
 
     self->py_fields = PyObject_GetAttr(py_res, PyStr.fields);
     if (!self->py_fields) goto error;
+
+    // Where to record the first column that loses nonzero digits below a
+    // microsecond; the result warns from it after the rows are read.
+    self->py_ns_truncated = PyObject_GetAttr(py_res, PyStr._ns_truncated);
+    if (!self->py_ns_truncated) goto error;
 
     self->py_names_list = PyList_New(self->n_cols);
     if (!self->py_names_list) goto error;
@@ -1926,6 +1991,20 @@ static PyObject *PyDateTime_FromDateAndTime(
 
 #endif
 
+// Record that column i lost nonzero digits below a microsecond. Only the
+// first column is kept; the result warns once, after reading the rows.
+static int note_ns_truncated(StateObject *py_state, unsigned long i) {
+    if (py_state->ns_truncated) return 0;
+    py_state->ns_truncated = 1;
+    PyObject *py_field = PyList_GetItem(py_state->py_fields, i);
+    if (!py_field) return -1;
+    PyObject *py_name = PyObject_GetAttr(py_field, PyStr.name);
+    if (!py_name) return -1;
+    int rc = PyList_Append(py_state->py_ns_truncated, py_name);
+    Py_DECREF(py_name);
+    return rc;
+}
+
 static PyObject *read_row_from_packet(
     StateObject *py_state,
     char *data,
@@ -2075,7 +2154,8 @@ static PyObject *read_row_from_packet(
                     hour = CHR2INT2(out); out += 3;
                     minute = CHR2INT2(out); out += 3;
                     second = CHR2INT2(out); out += 3;
-                    microsecond = (IS_DATETIME_MICRO(out, out_l)) ? CHR2INT6(out) :
+                    microsecond = (IS_DATETIME_MICRO(out, out_l) ||
+                                   IS_DATETIME_NANO(out, out_l)) ? CHR2INT6(out) :
                                   (IS_DATETIME_MILLI(out, out_l)) ? CHR2INT3(out) * 1e3 : 0;
                     py_item = PyDateTime_FromDateAndTime(
 #ifdef Py_LIMITED_API
@@ -2085,6 +2165,10 @@ static PyObject *read_row_from_packet(
                     if (!py_item) {
                         PyErr_Clear();
                         py_item = PyUnicode_Decode(orig_out, orig_out_l, "ascii", py_state->encoding_errors);
+                    }
+                    else if (IS_DATETIME_NANO(out, out_l) && HAS_SUBMICROSECONDS(out) &&
+                             note_ns_truncated(py_state, i) < 0) {
+                        Py_CLEAR(py_item);
                     }
                     if (!py_item) goto error;
                     break;
@@ -2139,21 +2223,24 @@ static PyObject *read_row_from_packet(
                         hour = CHR2INT1(out); out += 2;
                         minute = CHR2INT2(out); out += 3;
                         second = CHR2INT2(out); out += 3;
-                        microsecond = (IS_TIMEDELTA_MICRO(out, out_l)) ? CHR2INT6(out) :
+                        microsecond = (IS_TIMEDELTA_MICRO(out, out_l) ||
+                                       IS_TIMEDELTA_NANO(out, out_l)) ? CHR2INT6(out) :
                                       (IS_TIMEDELTA_MILLI(out, out_l)) ? CHR2INT3(out) * 1e3 : 0;
                     }
                     else if (IS_TIMEDELTA2(out, out_l)) {
                         hour = CHR2INT2(out); out += 3;
                         minute = CHR2INT2(out); out += 3;
                         second = CHR2INT2(out); out += 3;
-                        microsecond = (IS_TIMEDELTA_MICRO(out, out_l)) ? CHR2INT6(out) :
+                        microsecond = (IS_TIMEDELTA_MICRO(out, out_l) ||
+                                       IS_TIMEDELTA_NANO(out, out_l)) ? CHR2INT6(out) :
                                       (IS_TIMEDELTA_MILLI(out, out_l)) ? CHR2INT3(out) * 1e3 : 0;
                     }
                     else if (IS_TIMEDELTA3(out, out_l)) {
                         hour = CHR2INT3(out); out += 4;
                         minute = CHR2INT2(out); out += 3;
                         second = CHR2INT2(out); out += 3;
-                        microsecond = (IS_TIMEDELTA_MICRO(out, out_l)) ? CHR2INT6(out) :
+                        microsecond = (IS_TIMEDELTA_MICRO(out, out_l) ||
+                                       IS_TIMEDELTA_NANO(out, out_l)) ? CHR2INT6(out) :
                                       (IS_TIMEDELTA_MILLI(out, out_l)) ? CHR2INT3(out) * 1e3 : 0;
                     }
                     py_item = PyDelta_FromDSU(
@@ -2167,6 +2254,10 @@ static PyObject *read_row_from_packet(
                     if (!py_item) {
                         PyErr_Clear();
                         py_item = PyUnicode_Decode(orig_out, orig_out_l, "ascii", py_state->encoding_errors);
+                    }
+                    else if (IS_TIMEDELTA_NANO(out, out_l) && HAS_SUBMICROSECONDS(out) &&
+                             note_ns_truncated(py_state, i) < 0) {
+                        Py_CLEAR(py_item);
                     }
                     if (!py_item) goto error;
                     break;
@@ -6071,6 +6162,7 @@ static int accel_init_globals(void) {
 
     PyStr.unbuffered_active = PyUnicode_FromString("unbuffered_active");
     PyStr._state = PyUnicode_FromString("_state");
+    PyStr._ns_truncated = PyUnicode_FromString("_ns_truncated");
     PyStr.affected_rows = PyUnicode_FromString("affected_rows");
     PyStr.warning_count = PyUnicode_FromString("warning_count");
     PyStr.connection = PyUnicode_FromString("connection");
