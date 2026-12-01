@@ -19,3 +19,15 @@ class DeprecatedFeatureWarning(UserWarning):
     close enough for the default filter to do the right thing.
     """
     pass
+
+
+class NanosecondTruncationWarning(UserWarning):
+    """
+    Warning for DATETIME(9), TIMESTAMP(9) and TIME(9) values that lost digits.
+
+    ``datetime.datetime`` and ``datetime.timedelta`` only hold microseconds, so
+    the tuple, dict and namedtuple result types truncate these values. This is
+    emitted at most once per result set, and only when a dropped digit was
+    nonzero. The DataFrame result types keep nanoseconds and never emit it.
+    """
+    pass
