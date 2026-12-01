@@ -55,8 +55,11 @@ from .. import fusion
 from .. import types
 from ..config import get_option
 from ..converters import converters
+from ..converters import datetime64_to_str
 from ..converters import ns_decoders
 from ..converters import ns_truncating
+from ..converters import pandas_temporal_encoder
+from ..converters import timedelta64_to_str
 from ..converters import warn_ns_truncated
 from ..exceptions import DatabaseError  # noqa: F401
 from ..exceptions import DataError
@@ -270,6 +273,8 @@ if has_numpy:
         return obj.tobytes()
 
     encoders[np.ndarray] = encode_ndarray
+    encoders[np.datetime64] = datetime64_to_str
+    encoders[np.timedelta64] = timedelta64_to_str
 
 if has_pygeos:
     encoders[pygeos.Geometry] = pygeos.io.to_wkt
@@ -293,7 +298,7 @@ def convert_special_type(
             return None
         if inf_as_null and math.isinf(arg):
             return None
-    func = encoders.get(dtype, None)
+    func = encoders.get(dtype, None) or pandas_temporal_encoder(arg)
     if func is not None:
         return func(arg)  # type: ignore
     return arg
