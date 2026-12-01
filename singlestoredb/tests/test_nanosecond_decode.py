@@ -1,0 +1,465 @@
+#!/usr/bin/env python
+# type: ignore
+"""Offline tests for decoding DATETIME(9), TIMESTAMP(9) and TIME(9) values."""
+import datetime
+import io
+import json
+import os
+import struct
+import types
+import warnings
+from collections.abc import Sequence
+from typing import Any
+from typing import Dict
+from typing import List
+from typing import Optional
+from typing import Tuple
+
+import pytest
+
+import singlestoredb as s2
+from singlestoredb import converters
+from singlestoredb.mysql import connect
+from singlestoredb.mysql import connection as mysql_connection
+from singlestoredb.mysql.converters import conversions
+from singlestoredb.warnings import NanosecondTruncationWarning
+
+
+MODES = ['pure']
+if mysql_connection._singlestoredb_accel is not None:
+    MODES.append('accel')
+
+DATAFRAME_TYPES = ['numpy', 'pandas', 'polars', 'arrow']
+
+dt = datetime.datetime
+td = datetime.timedelta
+TIME_MAX = td(hours=838, minutes=59, seconds=59, microseconds=999999)
+
+# (name, type code, scale)
+COLUMNS = [
+    ('dt9', 12, 9),
+    ('ts9', 7, 9),
+    ('t9', 11, 9),
+    ('dt6', 12, 6),
+    ('t0', 11, 0),
+]
+
+# Text protocol values, and what the scalar result types decode them to.
+CORPUS: List[Tuple[Tuple[Optional[str], ...], Tuple[Any, ...]]] = [
+    (
+        (
+            '2026-01-02 03:04:05.123456789', '2026-01-02 03:04:05.123456000',
+            '-838:59:59.999999999', '2026-01-02 03:04:05.123456', '12:34:56',
+        ),
+        (
+            dt(2026, 1, 2, 3, 4, 5, 123456), dt(2026, 1, 2, 3, 4, 5, 123456),
+            -td(hours=838, minutes=59, seconds=59, microseconds=999999),
+            dt(2026, 1, 2, 3, 4, 5, 123456), td(hours=12, minutes=34, seconds=56),
+        ),
+    ),
+    (
+        (
+            '9999-12-31 23:59:59.999999999', '1970-01-01 00:00:01.000000000',
+            '838:59:59.999999999', None, '-00:00:01',
+        ),
+        (
+            dt(9999, 12, 31, 23, 59, 59, 999999), dt(1970, 1, 1, 0, 0, 1),
+            td(hours=838, minutes=59, seconds=59, microseconds=999999),
+            None, td(seconds=-1),
+        ),
+    ),
+    (
+        (
+            '0000-00-00 00:00:00.000000000', None, '00:00:00.000000000',
+            '0000-00-00 00:00:00.000000', None,
+        ),
+        (None, None, td(0), None, None),
+    ),
+    (
+        (
+            '2026-01-02 03:04:05.000000000', '2026-01-02 03:04:05.000000001',
+            '-00:00:00.000000001', '2026-01-02 03:04:05.000000', '-838:59:59',
+        ),
+        (
+            dt(2026, 1, 2, 3, 4, 5), dt(2026, 1, 2, 3, 4, 5), td(0),
+            dt(2026, 1, 2, 3, 4, 5), -td(hours=838, minutes=59, seconds=59),
+        ),
+    ),
+]
+
+EXACT_ROWS = [
+    (
+        '2026-01-02 03:04:05.123456000', '2026-01-02 03:04:05.000000000',
+        '-01:02:03.000001000', '2026-01-02 03:04:05.123456', '12:34:56',
+    ),
+    ('0000-00-00 00:00:00.000000000', None, None, None, None),
+]
+
+EOF_PACKET = b'\xfe\x00\x00\x02\x00'
+
+
+def _lcs(value: Optional[str]) -> bytes:
+    """Encode a length-coded string."""
+    if value is None:
+        return b'\xfb'
+    data = value.encode('ascii')
+    assert len(data) < 251
+    return bytes([len(data)]) + data
+
+
+def _result_stream(
+    columns: Sequence[Tuple[str, int, int]],
+    rows: Sequence[Sequence[Optional[str]]],
+) -> bytes:
+    """Build the packets of a text protocol result set."""
+    payloads = [bytes([len(columns)])]
+    for name, type_code, scale in columns:
+        payloads.append(
+            b''.join(_lcs(x) for x in ('def', 'db', 't', 't', name, name)) +
+            struct.pack('<BHIBHBxx', 12, 33, 64, type_code, 0, scale),
+        )
+    payloads.append(EOF_PACKET)
+    payloads.extend(b''.join(_lcs(x) for x in row) for row in rows)
+    payloads.append(EOF_PACKET)
+    return b''.join(
+        struct.pack('<I', len(p))[:3] + bytes([(i + 1) % 256]) + p
+        for i, p in enumerate(payloads)
+    )
+
+
+def _as_tuple(row: Any) -> Tuple[Any, ...]:
+    if isinstance(row, dict):
+        return tuple(row.values())
+    return tuple(row)
+
+
+def _read(
+    mode: str,
+    rows: Sequence[Sequence[Optional[str]]],
+    columns: Sequence[Tuple[str, int, int]] = COLUMNS,
+    unbuffered: bool = False,
+    **kwargs: Any,
+) -> Tuple[Any, List[Tuple[Any, ...]]]:
+    """Decode a result set the way a cursor would, without a server."""
+    conn = connect(defer_connect=True, pure_python=(mode == 'pure'), **kwargs)
+    conn._rfile = io.BytesIO(_result_stream(columns, rows))
+    conn._sock = types.SimpleNamespace(settimeout=lambda timeout: None)
+    conn._next_seq_id = 1
+    result = conn.resultclass(conn, unbuffered=unbuffered)
+    if unbuffered:
+        # The accelerated reader returns every remaining row without a count
+        args = () if mode == 'pure' else (1,)
+        out = []
+        while True:
+            row = result._read_rowdata_packet_unbuffered(*args)
+            if row is None:
+                break
+            out.append(row)
+    else:
+        result.read()
+        out = list(result.rows)
+    return result, [_as_tuple(x) for x in out]
+
+
+def _truncation_warnings(record: List[warnings.WarningMessage]) -> List[str]:
+    return [
+        str(x.message) for x in record
+        if issubclass(x.category, NanosecondTruncationWarning)
+    ]
+
+
+@pytest.mark.parametrize(
+    'value, expected, truncated', [
+        ('2026-01-02 03:04:05.123456789', dt(2026, 1, 2, 3, 4, 5, 123456), True),
+        ('2026-01-02T03:04:05.123456789', dt(2026, 1, 2, 3, 4, 5, 123456), True),
+        ('2026-01-02 03:04:05.123456000', dt(2026, 1, 2, 3, 4, 5, 123456), False),
+        ('2026-01-02 03:04:05.000000000', dt(2026, 1, 2, 3, 4, 5), False),
+        ('9999-12-31 23:59:59.999999999', dt(9999, 12, 31, 23, 59, 59, 999999), True),
+        ('2026-01-02 03:04:05.123456', dt(2026, 1, 2, 3, 4, 5, 123456), False),
+        ('2026-01-02 03:04:05', dt(2026, 1, 2, 3, 4, 5), False),
+        (b'2026-01-02 03:04:05.000000001', dt(2026, 1, 2, 3, 4, 5), True),
+        ('0000-00-00 00:00:00.000000000', None, False),
+        ('2026-02-31 03:04:05.123456789', '2026-02-31 03:04:05.123456789', False),
+        (None, None, False),
+    ],
+)
+def test_datetime_ns_or_none(value: Any, expected: Any, truncated: bool) -> None:
+    assert converters.datetime_ns_or_none(value) == (expected, truncated)
+
+
+@pytest.mark.parametrize(
+    'value, expected, truncated', [
+        ('838:59:59.999999999', TIME_MAX, True),
+        ('-838:59:59.999999999', -TIME_MAX, True),
+        ('-01:02:03.000001000', td(seconds=-3723, microseconds=-1), False),
+        ('00:00:00.000000000', td(0), False),
+        ('-00:00:00.000000001', td(0), True),
+        ('12:34:56.123456', td(seconds=45296, microseconds=123456), False),
+        ('12:34:56', td(hours=12, minutes=34, seconds=56), False),
+        (b'1:02:03.000000500', td(hours=1, minutes=2, seconds=3), True),
+        ('random crap', 'random crap', False),
+        (None, None, False),
+    ],
+)
+def test_timedelta_ns_or_none(value: Any, expected: Any, truncated: bool) -> None:
+    assert converters.timedelta_ns_or_none(value) == (expected, truncated)
+
+
+def test_zero_datetime_ns() -> None:
+    assert converters.datetime_fromisoformat('0000-00-00 00:00:00.000000000') is None
+    assert converters.datetime_fromisoformat('0000-00-00T00:00:00.000000000') is None
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('results_type', ['tuples', 'namedtuples', 'dicts'])
+@pytest.mark.parametrize('unbuffered', [False, True])
+def test_scalars_truncate_and_warn_once(
+    mode: str, results_type: str, unbuffered: bool,
+) -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _, rows = _read(
+            mode, [x[0] for x in CORPUS],
+            results_type=results_type, unbuffered=unbuffered,
+        )
+
+    assert rows == [x[1] for x in CORPUS]
+
+    messages = _truncation_warnings(record)
+    assert len(messages) == 1, messages
+    assert "'dt9'" in messages[0], messages[0]
+    assert 'CAST(dt9 AS CHAR)' in messages[0], messages[0]
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('unbuffered', [False, True])
+def test_no_warning_when_nothing_is_lost(mode: str, unbuffered: bool) -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _, rows = _read(mode, EXACT_ROWS, unbuffered=unbuffered)
+
+    assert rows == [
+        (
+            dt(2026, 1, 2, 3, 4, 5, 123456), dt(2026, 1, 2, 3, 4, 5),
+            -td(hours=1, minutes=2, seconds=3, microseconds=1),
+            dt(2026, 1, 2, 3, 4, 5, 123456), td(hours=12, minutes=34, seconds=56),
+        ),
+        (None, None, None, None, None),
+    ]
+    assert _truncation_warnings(record) == []
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_warning_names_first_truncated_column(mode: str) -> None:
+    rows = [(None, None, '00:00:00.000000001', None, None)] + \
+        [x[0] for x in CORPUS]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _read(mode, rows)
+
+    messages = _truncation_warnings(record)
+    assert len(messages) == 1, messages
+    assert "'t9'" in messages[0], messages[0]
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_warning_as_error_propagates(mode: str) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', NanosecondTruncationWarning)
+        with pytest.raises(NanosecondTruncationWarning):
+            _read(mode, [x[0] for x in CORPUS])
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_pure_and_accel_agree(mode: str) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore', NanosecondTruncationWarning)
+        _, expected = _read('pure', [x[0] for x in CORPUS])
+        _, rows = _read(mode, [x[0] for x in CORPUS])
+    assert rows == expected
+    assert [[type(v) for v in x] for x in rows] == \
+        [[type(v) for v in x] for x in expected]
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_dataframes_keep_ns_strings(mode: str, results_type: str) -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _, rows = _read(mode, [x[0] for x in CORPUS], results_type=results_type)
+
+    assert _truncation_warnings(record) == []
+
+    for (raw, expected), row in zip(CORPUS, rows):
+        # The scale-9 columns are left for the DataFrame builder to parse
+        assert row[:3] == raw[:3]
+        # Scale 0 and 6 decode as before (polars parses DATETIME itself)
+        if results_type == 'polars':
+            assert row[3] == raw[3]
+        else:
+            assert row[3] == expected[3]
+        assert row[4] == expected[4]
+
+
+@pytest.mark.parametrize('mode', MODES)
+# polars replaces the 7, 10 and 12 converters, user ones included, on connect
+@pytest.mark.parametrize('results_type', ['tuples', 'numpy', 'pandas', 'arrow'])
+def test_user_converter_wins(mode: str, results_type: str) -> None:
+    conv = dict(conversions)
+    conv[12] = lambda x: ('custom', x)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _, rows = _read(
+            mode, [CORPUS[0][0]], conv=conv, results_type=results_type,
+        )
+
+    assert rows[0][0] == ('custom', '2026-01-02 03:04:05.123456789')
+    assert rows[0][3] == ('custom', '2026-01-02 03:04:05.123456')
+    # Only the DATETIME converter was replaced; TIMESTAMP still truncates
+    if results_type == 'tuples':
+        assert rows[0][1] == dt(2026, 1, 2, 3, 4, 5, 123456)
+        messages = _truncation_warnings(record)
+        assert len(messages) == 1 and "'t9'" in messages[0], messages
+    else:
+        assert _truncation_warnings(record) == []
+
+
+def test_scale_selects_decoder() -> None:
+    result, _ = _read('pure', [], results_type='tuples')
+    decoders = [x[1] for x in result.converters]
+    assert decoders[3] is converters.datetime_or_none
+    assert decoders[4] is converters.timedelta_or_none
+    assert all(
+        x not in (None, converters.datetime_or_none, converters.timedelta_or_none)
+        for x in decoders[:3]
+    ), decoders
+
+    for results_type in DATAFRAME_TYPES:
+        result, _ = _read('pure', [], results_type=results_type)
+        decoders = [x[1] for x in result.converters]
+        assert decoders[:3] == [None, None, None], (results_type, decoders)
+        assert decoders[4] is converters.timedelta_or_none
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_warns_once_per_result_set(mode: str) -> None:
+    for _ in range(2):
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter('always')
+            _read(mode, [x[0] for x in CORPUS])
+        assert len(_truncation_warnings(record)) == 1
+
+
+#
+# Data API
+#
+
+HTTP_COLUMNS = [
+    {'name': 'dt9', 'dataType': 'DATETIME(9)', 'nullable': True},
+    {'name': 'ts9', 'dataType': 'TIMESTAMP(9)', 'nullable': True},
+    # The Data API reports TIME(n) as bare TIME, so the scale is inferred
+    {'name': 't9', 'dataType': 'TIME', 'nullable': True},
+    {'name': 'dt6', 'dataType': 'DATETIME(6)', 'nullable': True},
+    {'name': 't6', 'dataType': 'TIME', 'nullable': True},
+]
+
+HTTP_ROWS = [
+    [
+        '2026-01-02 03:04:05.123456789', '2026-01-02 03:04:05.123456000',
+        '-838:59:59.999999999', '2026-01-02 03:04:05.123456', '12:34:56.000001',
+    ],
+    [None, None, None, None, None],
+]
+
+
+def _http_execute(
+    rows: List[List[Any]] = HTTP_ROWS,
+    columns: List[Dict[str, Any]] = HTTP_COLUMNS,
+    **kwargs: Any,
+) -> Any:
+    """Run a query against a canned Data API response."""
+    conn = s2.connect('http://user:pw@localhost:9000/db', **kwargs)
+    text = json.dumps({'results': [{'columns': columns, 'rows': rows}]})
+    conn._sess.post = lambda *args, **kwargs: types.SimpleNamespace(
+        status_code=200, text=text,
+    )
+    cur = conn.cursor()
+    cur.execute('select * from t')
+    return cur
+
+
+def test_http_scalars_truncate_and_warn_once() -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        cur = _http_execute()
+
+    assert [x.scale for x in cur.description] == [9, 9, 9, 6, 0]
+    assert cur.fetchall() == (
+        [
+            (
+                dt(2026, 1, 2, 3, 4, 5, 123456), dt(2026, 1, 2, 3, 4, 5, 123456),
+                -td(hours=838, minutes=59, seconds=59, microseconds=999999),
+                dt(2026, 1, 2, 3, 4, 5, 123456),
+                td(hours=12, minutes=34, seconds=56, microseconds=1),
+            ),
+            (None, None, None, None, None),
+        ]
+    )
+    messages = _truncation_warnings(record)
+    assert len(messages) == 1, messages
+    assert "'dt9'" in messages[0], messages[0]
+
+
+def test_http_no_warning_when_nothing_is_lost() -> None:
+    rows = [[
+        '2026-01-02 03:04:05.123456000', None, '01:02:03.000000000',
+        '2026-01-02 03:04:05.123456', '12:34:56',
+    ]]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        cur = _http_execute(rows)
+
+    assert [x.scale for x in cur.description] == [9, 9, 9, 6, 0]
+    assert cur.fetchall() == [(
+        dt(2026, 1, 2, 3, 4, 5, 123456), None, td(hours=1, minutes=2, seconds=3),
+        dt(2026, 1, 2, 3, 4, 5, 123456), td(hours=12, minutes=34, seconds=56),
+    )]
+    assert _truncation_warnings(record) == []
+
+
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_http_dataframes_keep_ns_strings(results_type: str) -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        cur = _http_execute(results_type=results_type)
+
+    assert _truncation_warnings(record) == []
+    row = cur._results[0][0]
+    assert list(row[:3]) == HTTP_ROWS[0][:3]
+    assert row[4] == td(hours=12, minutes=34, seconds=56, microseconds=1)
+
+
+def test_http_user_converter_wins() -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        cur = _http_execute(conv={12: lambda x: ('custom', x)})
+
+    row = cur.fetchall()[0]
+    assert row[0] == ('custom', '2026-01-02 03:04:05.123456789')
+    assert row[3] == ('custom', '2026-01-02 03:04:05.123456')
+    messages = _truncation_warnings(record)
+    assert len(messages) == 1 and "'t9'" in messages[0], messages
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_warning_points_outside_the_package(mode: str) -> None:
+    package_dir = os.path.dirname(os.path.abspath(s2.__file__))
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        _read(mode, [x[0] for x in CORPUS])
+    [warning] = [
+        x for x in record if issubclass(x.category, NanosecondTruncationWarning)
+    ]
+    # This module is in the package too, so the frame is pytest's
+    assert not os.path.abspath(warning.filename).startswith(package_dir), \
+        warning.filename

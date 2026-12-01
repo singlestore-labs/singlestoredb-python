@@ -3,6 +3,8 @@
 import datetime
 import re
 import struct
+import sys
+import warnings
 from base64 import b64decode
 from decimal import Decimal
 from json import loads as json_loads
@@ -12,6 +14,7 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Set
+from typing import Tuple
 from typing import Union
 
 try:
@@ -64,9 +67,11 @@ ZERO_DATETIMES = set([
     '0000-00-00 00:00:00',
     '0000-00-00 00:00:00.000',
     '0000-00-00 00:00:00.000000',
+    '0000-00-00 00:00:00.000000000',
     '0000-00-00T00:00:00',
     '0000-00-00T00:00:00.000',
     '0000-00-00T00:00:00.000000',
+    '0000-00-00T00:00:00.000000000',
 ])
 ZERO_DATES = set([
     '0000-00-00',
@@ -446,6 +451,131 @@ def datetime_or_none(x: Optional[str]) -> Optional[Union[datetime.datetime, str]
     if x is None:
         return None
     return datetime_fromisoformat(x)
+
+
+def _split_nanoseconds(obj: str) -> Tuple[str, bool]:
+    """
+    Drop the fraction digits after the sixth from a temporal value.
+
+    Returns the value truncated to microseconds, and whether any of the
+    dropped digits were nonzero.
+
+    """
+    i = obj.rfind('.')
+    if i < 0 or len(obj) - i <= 7:
+        return obj, False
+    return obj[:i + 7], obj[i + 7:].strip('0') != ''
+
+
+def datetime_ns_or_none(
+    x: Optional[Union[str, bytes, bytearray]],
+) -> Tuple[Optional[Union[datetime.datetime, str]], bool]:
+    """
+    Convert a DATETIME(9) or TIMESTAMP(9) value to a datetime.
+
+    Parameters
+    ----------
+    x : str or bytes, optional
+        Arbitrary value
+
+    Returns
+    -------
+    (datetime.datetime or str or None, bool)
+        The value truncated to microseconds, and whether nonzero digits were
+        dropped. Invalid values are returned unchanged, as str.
+
+    """
+    if x is None:
+        return None, False
+    if isinstance(x, (bytes, bytearray)):
+        x = x.decode('ascii')
+    us, truncated = _split_nanoseconds(x)
+    out = datetime_fromisoformat(us)
+    if isinstance(out, str):
+        return x, False
+    return out, truncated and out is not None
+
+
+def timedelta_ns_or_none(
+    x: Optional[Union[str, bytes, bytearray]],
+) -> Tuple[Optional[Union[datetime.timedelta, str]], bool]:
+    """
+    Convert a TIME(9) value to a timedelta.
+
+    Parameters
+    ----------
+    x : str or bytes, optional
+        Arbitrary value
+
+    Returns
+    -------
+    (datetime.timedelta or str or None, bool)
+        The value truncated to microseconds, and whether nonzero digits were
+        dropped. Invalid values are returned unchanged, as str.
+
+    """
+    if x is None:
+        return None, False
+    if isinstance(x, (bytes, bytearray)):
+        x = x.decode('ascii')
+    us, truncated = _split_nanoseconds(x)
+    out = timedelta_fromisoformat(us)
+    if isinstance(out, str):
+        return x, False
+    return out, truncated
+
+
+# Decoders for temporal columns with a scale above 6
+ns_decoders: Dict[int, Callable[..., Tuple[Any, bool]]] = {
+    7: datetime_ns_or_none,
+    11: timedelta_ns_or_none,
+    12: datetime_ns_or_none,
+}
+
+
+def ns_truncating(
+    decoder: Callable[..., Tuple[Any, bool]],
+    name: str,
+    truncated: List[str],
+) -> Callable[[Any], Any]:
+    """
+    Wrap an ``ns_decoders`` function as a one-argument converter.
+
+    The first time a value loses nonzero digits, ``name`` is appended to
+    ``truncated``. The result set warns from that after reading its rows
+    (see :func:`warn_ns_truncated`).
+
+    """
+    def convert(x: Any) -> Any:
+        out, lost = decoder(x)
+        if lost and not truncated:
+            truncated.append(name)
+        return out
+    return convert
+
+
+def warn_ns_truncated(name: str) -> None:
+    """Emit a NanosecondTruncationWarning for column ``name``."""
+    from .warnings import NanosecondTruncationWarning
+
+    # Point at the first caller outside the package, so the default filter
+    # shows it once per call site in user code.
+    package = __name__.split('.')[0] + '.'
+    stacklevel = 1
+    frame = sys._getframe()
+    while frame is not None and \
+            frame.f_globals.get('__name__', '').startswith(package):
+        frame = frame.f_back  # type: ignore
+        stacklevel += 1
+
+    warnings.warn(
+        f"column '{name}' has values with nonzero digits below a microsecond, "
+        'which were truncated to fit datetime.datetime / datetime.timedelta; '
+        'use a DataFrame results type (numpy, pandas, polars or arrow) or '
+        f'CAST({name} AS CHAR) to get the exact values',
+        NanosecondTruncationWarning,
+        stacklevel=stacklevel,
+    )
 
 
 def none(x: Any) -> None:

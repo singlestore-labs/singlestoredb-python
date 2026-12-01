@@ -94,6 +94,9 @@ def _get_polars_type_map_with_dates() -> Dict[int, Any]:
     return type_map
 
 
+# Result types built as arrays or DataFrames from the decoded rows
+DATAFRAME_RESULTS_TYPES = frozenset(['numpy', 'pandas', 'polars', 'arrow', 'pyarrow'])
+
 INT_TYPES = set([1, 2, 3, 8, 9])
 CHAR_TYPES = set([15, 249, 250, 251, 252, 253, 254])
 DECIMAL_TYPES = set([0, 246])

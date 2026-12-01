@@ -55,6 +55,9 @@ from .. import fusion
 from .. import types
 from ..config import get_option
 from ..converters import converters
+from ..converters import ns_decoders
+from ..converters import ns_truncating
+from ..converters import warn_ns_truncated
 from ..exceptions import DatabaseError  # noqa: F401
 from ..exceptions import DataError
 from ..exceptions import Error  # noqa: F401
@@ -68,6 +71,7 @@ from ..exceptions import Warning  # noqa: F401
 from ..utils.convert_rows import convert_rows
 from ..utils.debug import log_query
 from ..utils.mogrify import mogrify
+from ..utils.results import DATAFRAME_RESULTS_TYPES
 from ..utils.results import Description
 from ..utils.results import format_results
 from ..utils.results import get_schema
@@ -145,6 +149,17 @@ def get_precision_scale(type_code: str) -> Tuple[Optional[int], Optional[int]]:
     if m:
         return (int(m.group(1)), None)
     raise ValueError(f'Unrecognized type code: {type_code}')
+
+
+def has_ns_fraction(rows: List[Any], i: int) -> bool:
+    """Does any value in column ``i`` have more than 6 fraction digits?"""
+    for row in rows:
+        x = row[i]
+        if isinstance(x, str):
+            dot = x.rfind('.')
+            if dot >= 0 and len(x) - dot > 7:
+                return True
+    return False
 
 
 def get_exc_type(code: int) -> type:
@@ -647,6 +662,8 @@ class Cursor(connection.Cursor):
 
                     pymy_res = PyMyResult()
                     convs = []
+                    rows = result.get('rows', [])
+                    ns_truncated: List[str] = []
 
                     description: List[Description] = []
                     for i, col in enumerate(result.get('columns', [])):
@@ -662,6 +679,24 @@ class Cursor(connection.Cursor):
                         # MySQL protocol does.
                         if type_code in (7, 11, 12):
                             scale = prec or 0
+
+                            # TIME(n) is reported as bare TIME, so a scale
+                            # above 6 has to be inferred from the values.
+                            if type_code == 11 and prec is None and \
+                                    has_ns_fraction(rows, i):
+                                scale = 9
+
+                            # Unless the user supplied a converter, DataFrame
+                            # results parse these strings to nanoseconds and
+                            # the others truncate to microseconds.
+                            if scale > 6 and converter is converters.get(type_code):
+                                if self._results_type in DATAFRAME_RESULTS_TYPES:
+                                    converter = None
+                                else:
+                                    converter = ns_truncating(
+                                        ns_decoders[type_code],
+                                        str(col['name']), ns_truncated,
+                                    )
 
                         if 'UNSIGNED' in data_type:
                             flags = 32
@@ -693,7 +728,9 @@ class Cursor(connection.Cursor):
                     self._descriptions.append(description)
                     self._schemas.append(get_schema(self._results_type, description))
 
-                    rows = convert_rows(result.get('rows', []), convs)
+                    rows = convert_rows(rows, convs)
+                    if ns_truncated:
+                        warn_ns_truncated(ns_truncated[0])
 
                     self._results.append(rows)
                     self._pymy_results.append(pymy_res)
