@@ -1,7 +1,9 @@
 #!/usr/bin/env python
 """SingleStoreDB package utilities."""
 import collections
+import datetime
 import warnings
+from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
 from typing import Callable
@@ -19,12 +21,17 @@ if TYPE_CHECKING:
     import polars
     import pyarrow
 
+from ..converters import ZERO_DATETIMES
+from ..exceptions import DataError
 from ._lazy_import import get_numpy
 from ._lazy_import import get_pandas
 from ._lazy_import import get_polars
 from ._lazy_import import get_pyarrow
+from .dtypes import get_numpy_ns_type_map
 from .dtypes import get_numpy_type_map
+from .dtypes import get_polars_ns_type_map
 from .dtypes import get_polars_type_map
+from .dtypes import get_pyarrow_ns_type_map
 from .dtypes import get_pyarrow_type_map
 
 UNSIGNED_FLAG = 32
@@ -102,6 +109,164 @@ CHAR_TYPES = set([15, 249, 250, 251, 252, 253, 254])
 DECIMAL_TYPES = set([0, 246])
 
 
+def is_ns(desc: Description) -> bool:
+    """Is this a TIMESTAMP, TIME or DATETIME column with a scale above 6?"""
+    return desc.type_code in (7, 11, 12) and (desc.scale or 0) > 6
+
+
+# What int64 nanoseconds since the epoch can hold; the smallest value is NaT
+NS_RANGE = '1677-09-21 00:12:43.145224193 to 2262-04-11 23:47:16.854775807'
+_MAX_NS = 2**63 - 1
+
+
+def _ns_range_error(desc: Description) -> DataError:
+    return DataError(
+        msg=f"column '{desc.name}' has a value outside the range of "
+        f'nanosecond timestamps ({NS_RANGE}); use a tuple, dict or '
+        f'namedtuple results type, or CAST({desc.name} AS CHAR), to read it',
+    )
+
+
+def _ns_format_error(desc: Description, value: Any) -> DataError:
+    return DataError(
+        msg=f"column '{desc.name}' has a value that can not be read as "
+        f'nanoseconds: {value!r}',
+    )
+
+
+def _datetime_strs_to_ns(
+    np: Any, values: List[str], desc: Description,
+) -> 'numpy.ndarray':
+    """Parse 'YYYY-MM-DD HH:MM:SS.fffffffff' strings to int64 nanoseconds."""
+    strs = np.array(values, dtype='U29')
+    raw = np.frombuffer(strs.astype('S29').tobytes(), dtype=np.uint8)
+    raw = raw.reshape(-1, 29)
+    frac = raw[:, 20:].astype(np.int64) - ord('0')
+    bad = (np.char.str_len(strs) != 29) | (raw[:, 19] != ord('.')) | \
+        ((frac < 0) | (frac > 9)).any(axis=1)
+    if bad.any():
+        raise _ns_format_error(desc, values[int(bad.argmax())])
+    try:
+        secs = strs.astype('U19').astype('datetime64[s]').astype(np.int64)
+    except ValueError:
+        for x in values:
+            try:
+                np.datetime64(x[:19], 's')
+            except ValueError:
+                raise _ns_format_error(desc, x) from None
+        raise
+    frac = frac @ (10 ** np.arange(8, -1, -1, dtype=np.int64))
+    # secs * 10**9 + frac must fit in an int64 without being NaT
+    lo, hi = divmod(-_MAX_NS, 10**9)
+    top, top_frac = divmod(_MAX_NS, 10**9)
+    if ((secs < lo) | ((secs == lo) & (frac < hi)) |
+            (secs > top) | ((secs == top) & (frac > top_frac))).any():
+        raise _ns_range_error(desc)
+    return secs * 10**9 + frac
+
+
+def _time_strs_to_ns(
+    np: Any, values: List[str], desc: Description,
+) -> 'numpy.ndarray':
+    """Parse '[-]H[HH]:MM:SS.fffffffff' strings to int64 nanoseconds."""
+    strs = np.array(values, dtype='U20')
+    neg = np.char.startswith(strs, '-')
+    strs = np.char.lstrip(strs, '-')
+    lens = np.char.str_len(strs)
+    # Pad the hours to 3 digits: HHH:MM:SS.fffffffff
+    raw = np.frombuffer(np.char.zfill(strs, 19).astype('S19').tobytes(), dtype=np.uint8)
+    raw = raw.reshape(-1, 19)
+    digits = raw.astype(np.int64) - ord('0')
+    seps = [3, 6, 9]
+    bad = (lens < 17) | (lens > 19) | (raw[:, 3] != ord(':')) | \
+        (raw[:, 6] != ord(':')) | (raw[:, 9] != ord('.')) | \
+        ((np.delete(digits, seps, axis=1) < 0) |
+         (np.delete(digits, seps, axis=1) > 9)).any(axis=1)
+    if bad.any():
+        raise _ns_format_error(desc, values[int(bad.argmax())])
+    secs = (digits[:, 0] * 100 + digits[:, 1] * 10 + digits[:, 2]) * 3600 + \
+        (digits[:, 4] * 10 + digits[:, 5]) * 60 + \
+        digits[:, 7] * 10 + digits[:, 8]
+    out = secs * 10**9 + digits[:, 10:] @ (10 ** np.arange(8, -1, -1, dtype=np.int64))
+    return np.where(neg, -out, out)
+
+
+def _objects_to_ns(
+    np: Any, values: List[Any], desc: Description,
+) -> 'numpy.ndarray':
+    """Convert datetimes or timedeltas (from a user converter) to nanoseconds."""
+    unit = 'timedelta64[us]' if desc.type_code == 11 else 'datetime64[us]'
+    try:
+        us = np.array(values, dtype=unit).astype(np.int64)
+    except (TypeError, ValueError):
+        for x in values:
+            try:
+                np.array([x], dtype=unit)
+            except (TypeError, ValueError):
+                raise _ns_format_error(desc, x) from None
+        raise
+    if (np.abs(us) > _MAX_NS // 1000).any():
+        raise _ns_range_error(desc)
+    return us * 1000
+
+
+def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
+    """
+    Convert the values of a column with a scale above 6 to nanoseconds.
+
+    DATETIME(9), TIMESTAMP(9) and TIME(9) values are passed through the
+    decoders as strings (see ``is_ns``), so every DataFrame results type
+    parses them here, the same way. NULLs and zero datetimes become NaT.
+
+    Parameters
+    ----------
+    values : Sequence[Any]
+        The column values: strings or None, or the datetimes / timedeltas
+        that a user converter returns
+    desc : Description
+        The column metadata
+
+    Raises
+    ------
+    DataError
+        If a DATETIME or TIMESTAMP value is outside the int64 range
+        (1677-09-21 to 2262-04-11), or a value can not be parsed
+
+    Returns
+    -------
+    numpy.ndarray
+        datetime64[ns] or timedelta64[ns]
+
+    """
+    np: Any = get_numpy()
+    if desc.type_code == 11:
+        placeholder, zeros = '0:00:00.000000000', set()
+    else:
+        placeholder, zeros = '1970-01-01 00:00:00.000000000', ZERO_DATETIMES
+    nulls = np.fromiter(
+        (x is None or x in zeros for x in values), dtype=bool, count=len(values),
+    )
+    values = [placeholder if null else x for x, null in zip(values, nulls)]
+    if not values:
+        out = np.zeros(0, dtype=np.int64)
+    elif all(type(x) is str for x in values):
+        if desc.type_code == 11:
+            out = _time_strs_to_ns(np, values, desc)
+        else:
+            out = _datetime_strs_to_ns(np, values, desc)
+    elif all(
+        isinstance(x, (str, datetime.datetime, datetime.timedelta)) for x in values
+    ):
+        values = [None if null else x for x, null in zip(values, nulls)]
+        out = _objects_to_ns(np, values, desc)
+    else:
+        raise _ns_format_error(
+            desc, next(x for x in values if not isinstance(x, str)),
+        )
+    out[nulls] = np.iinfo(np.int64).min
+    return out.view(get_numpy_ns_type_map()[desc.type_code])
+
+
 def signed(desc: Description) -> int:
     if ((desc.flags or 0) & UNSIGNED_FLAG and desc.type_code in INT_TYPES) or \
             (desc.charset == 63 and desc.type_code in CHAR_TYPES):
@@ -114,11 +279,13 @@ def _description_to_numpy_schema(desc: List[Description]) -> Dict[str, Any]:
     if get_numpy() is not None:
         numpy_type_map = get_numpy_type_map()
         numpy_type_map_cast_float = _get_numpy_type_map_cast_float()
+        numpy_ns_type_map = get_numpy_ns_type_map()
         return dict(
             dtype=[
                 (
                     x.name,
-                    numpy_type_map_cast_float[signed(x)]
+                    numpy_ns_type_map[x.type_code] if is_ns(x)
+                    else numpy_type_map_cast_float[signed(x)]
                     if x.null_ok else numpy_type_map[signed(x)],
                 )
                 for x in desc
@@ -144,9 +311,13 @@ def _description_to_polars_schema(desc: List[Description]) -> Dict[str, Any]:
     pl = get_polars()
     if pl is not None:
         polars_type_map = _get_polars_type_map_with_dates()
+        polars_ns_type_map = get_polars_ns_type_map()
         with_columns = {}
         for x in desc:
-            if x.type_code in [7, 12]:
+            if is_ns(x):
+                # Parsed by results_to_polars
+                pass
+            elif x.type_code in [7, 12]:
                 if x.scale == 6:
                     with_columns[x.name] = pl.col(x.name).str.to_datetime(
                         '%Y-%m-%d %H:%M:%S.%6f', time_unit='us',
@@ -164,6 +335,7 @@ def _description_to_polars_schema(desc: List[Description]) -> Dict[str, Any]:
                     (
                         x.name, _decimalize_polars(x)
                         if x.type_code in DECIMAL_TYPES
+                        else polars_ns_type_map[x.type_code] if is_ns(x)
                         else polars_type_map[signed(x)],
                     )
                     for x in desc
@@ -186,11 +358,13 @@ def _description_to_arrow_schema(desc: List[Description]) -> Dict[str, Any]:
     pa = get_pyarrow()
     if pa is not None:
         pyarrow_type_map = get_pyarrow_type_map()
+        pyarrow_ns_type_map = get_pyarrow_ns_type_map()
         return dict(
             schema=pa.schema([
                 (
                     x.name, _decimalize_arrow(x)
                     if x.type_code in DECIMAL_TYPES
+                    else pyarrow_ns_type_map[x.type_code] if is_ns(x)
                     else pyarrow_type_map[signed(x)],
                 )
                 for x in desc
@@ -232,6 +406,10 @@ def results_to_numpy(
     np = get_numpy()
     if np is not None:
         schema = _description_to_numpy_schema(desc) if schema is None else schema
+        if any(is_ns(x) for x in desc):
+            return _results_to_numpy_ns(
+                desc, [res] if single else list(res), schema,
+            )
         if single:
             return np.array([res], **schema)
         return np.array(list(res), **schema)
@@ -240,6 +418,27 @@ def results_to_numpy(
         RuntimeWarning,
     )
     return res
+
+
+def _results_to_numpy_ns(
+    desc: List[Description],
+    rows: List[Any],
+    schema: Dict[str, Any],
+) -> 'numpy.ndarray':
+    """Build a numpy array with columns that need ``ns_array``."""
+    np: Any = get_numpy()
+    dtype = np.dtype(schema['dtype'])
+    # Load the scale-9 columns as objects, then parse them into place
+    staged = np.array(
+        rows, dtype=[
+            (name, object if is_ns(x) else dtype[i])
+            for i, (name, x) in enumerate(zip(dtype.names, desc))
+        ],
+    )
+    out = np.empty(len(staged), dtype=dtype)
+    for name, x in zip(dtype.names, desc):
+        out[name] = ns_array(staged[name], x) if is_ns(x) else staged[name]
+    return out
 
 
 def results_to_pandas(
@@ -316,10 +515,24 @@ def results_to_polars(
     pl = get_polars()
     if pl is not None:
         schema = _description_to_polars_schema(desc) if schema is None else schema
+        ns = [x for x in desc if is_ns(x)]
+        pl_schema = schema.get('schema', {})
+        if ns:
+            # Load the scale-9 columns as objects, then parse them into place
+            pl_schema = dict(
+                schema=[
+                    (name, pl.Object if is_ns(x) else dtype)
+                    for (name, dtype), x in zip(pl_schema['schema'], desc)
+                ],
+            )
         if single:
-            out = pl.DataFrame([res], orient='row', **schema.get('schema', {}))
+            out = pl.DataFrame([res], orient='row', **pl_schema)
         else:
-            out = pl.DataFrame(res, orient='row', **schema.get('schema', {}))
+            out = pl.DataFrame(res, orient='row', **pl_schema)
+        if ns:
+            out = out.with_columns([
+                pl.Series(x.name, ns_array(out[x.name].to_list(), x)) for x in ns
+            ])
         with_columns = schema.get('with_columns')
         if with_columns:
             return out.with_columns(**with_columns)
@@ -365,6 +578,10 @@ def results_to_arrow(
     if pa is not None:
         names = [x[0] for x in desc]
         schema = _description_to_arrow_schema(desc) if schema is None else schema
+        if any(is_ns(x) for x in desc):
+            return _results_to_arrow_ns(
+                desc, [res] if single else res, schema,
+            )
         if single:
             if isinstance(res, dict):
                 return pa.Table.from_pylist([res], **schema)
@@ -379,6 +596,31 @@ def results_to_arrow(
         RuntimeWarning,
     )
     return res
+
+
+def _results_to_arrow_ns(
+    desc: List[Description],
+    rows: Sequence[Any],
+    schema: Dict[str, Any],
+) -> 'pyarrow.Table':
+    """Build an Arrow Table with columns that need ``ns_array``."""
+    pa: Any = get_pyarrow()
+    names = [x[0] for x in desc]
+    if not isinstance(rows[0], dict):
+        rows = [dict(zip(names, x)) for x in rows]
+    # Load the other columns, then insert the parsed scale-9 ones
+    out = pa.Table.from_pylist(
+        rows, schema=pa.schema([
+            f for f, x in zip(schema['schema'], desc) if not is_ns(x)
+        ]),
+    )
+    for i, (field, x) in enumerate(zip(schema['schema'], desc)):
+        if is_ns(x):
+            values = ns_array([row[x.name] for row in rows], x)
+            out = out.add_column(
+                i, field, pa.array(values, type=field.type, from_pandas=True),
+            )
+    return out
 
 
 def results_to_namedtuple(

@@ -22,7 +22,34 @@ from singlestoredb import converters
 from singlestoredb.mysql import connect
 from singlestoredb.mysql import connection as mysql_connection
 from singlestoredb.mysql.converters import conversions
+from singlestoredb.utils.results import Description
+from singlestoredb.utils.results import format_results
+from singlestoredb.utils.results import get_schema
 from singlestoredb.warnings import NanosecondTruncationWarning
+
+try:
+    import numpy as np
+    has_numpy = True
+except ImportError:
+    has_numpy = False
+
+try:
+    import pandas  # noqa: F401
+    has_pandas = True
+except ImportError:
+    has_pandas = False
+
+try:
+    import polars as pl
+    has_polars = True
+except ImportError:
+    has_polars = False
+
+try:
+    import pyarrow as pa
+    has_pyarrow = True
+except ImportError:
+    has_pyarrow = False
 
 
 MODES = ['pure']
@@ -492,3 +519,237 @@ def test_warning_points_outside_the_package(mode: str) -> None:
     # This module is in the package too, so the frame is pytest's
     assert not os.path.abspath(warning.filename).startswith(package_dir), \
         warning.filename
+
+
+#
+# DataFrame builders
+#
+
+FRAME_DESC = [
+    Description('dt9', 12, None, None, None, 9, True, 0, 63),
+    Description('ts9', 7, None, None, None, 9, True, 0, 63),
+    Description('t9', 11, None, None, None, 9, True, 0, 63),
+    Description('dt6', 12, None, None, None, 6, True, 0, 63),
+    Description('id', 3, None, None, None, 0, False, 1, 63),
+]
+
+FRAME_ROWS = [
+    (
+        '2026-01-02 03:04:05.123456789', '1970-01-01 00:00:00.000000001',
+        '-838:59:59.999999999', '2026-01-02 03:04:05.123456', 1,
+    ),
+    (None, '0000-00-00 00:00:00.000000000', None, None, 2),
+    (
+        '2262-04-11 23:47:16.854775807', '1677-09-21 00:12:43.145224193',
+        '838:59:59.999999999', '2026-01-02 03:04:05.000000', 3,
+    ),
+    (
+        '2026-01-02T03:04:05.000000000', '1969-12-31 23:59:59.999999999',
+        '0:00:00.000000001', None, 4,
+    ),
+]
+
+NS_MAX = 2**63 - 1
+
+
+def _dt_ns(value: str) -> int:
+    """Nanoseconds since the epoch of a 9-digit DATETIME string."""
+    whole = datetime.datetime.strptime(value[:19], '%Y-%m-%d %H:%M:%S')
+    return (whole - dt(1970, 1, 1)) // td(seconds=1) * 10**9 + int(value[20:])
+
+
+TIME_MAX_NS = (838 * 3600 + 59 * 60 + 59) * 10**9 + 999999999
+
+# Expected int64 nanoseconds, None for null
+FRAME_EXPECTED = {
+    'dt9': [_dt_ns(FRAME_ROWS[0][0]), None, NS_MAX, _dt_ns('2026-01-02 03:04:05.0')],
+    'ts9': [1, None, -NS_MAX, -1],
+    't9': [-TIME_MAX_NS, None, TIME_MAX_NS, 1],
+    'id': [1, 2, 3, 4],
+}
+assert _dt_ns(FRAME_ROWS[2][0]) == NS_MAX
+assert _dt_ns(FRAME_ROWS[2][1]) == -NS_MAX
+
+
+def _format(
+    results_type: str, desc: List[Description], rows: Any, single: bool = False,
+) -> Any:
+    """Build a result the way the cursors do, with a cached schema."""
+    return format_results(
+        results_type, desc, rows, single=single,
+        schema=get_schema(results_type, desc),
+    )
+
+
+def _frame_rows(results_type: str) -> List[Tuple[Any, ...]]:
+    """Rows as the decoders leave them for ``results_type``."""
+    if results_type == 'polars':
+        # polars parses DATETIME(6) itself
+        return FRAME_ROWS
+    return [
+        x[:3] + (converters.datetime_or_none(x[3]),) + x[4:] for x in FRAME_ROWS
+    ]
+
+
+def _column(out: Any, results_type: str, name: str) -> Tuple[str, List[Any]]:
+    """Return the dtype name and int64 values (None for null) of a column."""
+    if results_type in ('numpy', 'pandas'):
+        col = out[name] if results_type == 'numpy' else out[name].to_numpy()
+        if col.dtype.kind in 'mM':
+            return str(col.dtype), [
+                None if np.isnat(x) else int(x.view(np.int64)) for x in col
+            ]
+        return str(col.dtype), [int(x) for x in col]
+    if results_type == 'polars':
+        col = out[name]
+        return str(col.dtype), col.cast(pl.Int64).to_list()
+    col = out.column(name)
+    return str(col.type), col.cast(pa.int64()).to_pylist()
+
+
+EXPECTED_DTYPES = {
+    'numpy': ('datetime64[ns]', 'datetime64[ns]', 'timedelta64[ns]', 'datetime64[us]'),
+    'pandas': ('datetime64[ns]', 'datetime64[ns]', 'timedelta64[ns]', 'datetime64[us]'),
+    'polars': (
+        "Datetime(time_unit='ns', time_zone=None)",
+        "Datetime(time_unit='ns', time_zone=None)",
+        "Duration(time_unit='ns')",
+        "Datetime(time_unit='us', time_zone=None)",
+    ),
+    'arrow': ('timestamp[ns]', 'timestamp[ns]', 'duration[ns]', 'timestamp[us]'),
+}
+
+
+def _check_frame(out: Any, results_type: str) -> None:
+    dtypes = tuple(
+        _column(out, results_type, x)[0] for x in ('dt9', 'ts9', 't9', 'dt6')
+    )
+    if results_type == 'pandas' and dtypes[3] == 'datetime64[ns]':
+        # pandas < 2 only has ns
+        dtypes = dtypes[:3] + ('datetime64[us]',)
+    assert dtypes == EXPECTED_DTYPES[results_type]
+    for name, expected in FRAME_EXPECTED.items():
+        assert _column(out, results_type, name)[1] == expected, name
+
+
+requires_frames = pytest.mark.skipif(
+    not (has_numpy and has_pandas and has_polars and has_pyarrow),
+    reason='numpy, pandas, polars and pyarrow are required',
+)
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_frames_parse_ns(results_type: str) -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        out = _format(results_type, FRAME_DESC, _frame_rows(results_type))
+    _check_frame(out, results_type)
+    assert _truncation_warnings(record) == []
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_frames_parse_ns_single(results_type: str) -> None:
+    out = _format(
+        results_type, FRAME_DESC, _frame_rows(results_type)[0], single=True,
+    )
+    assert _column(out, results_type, 'dt9')[1] == [FRAME_EXPECTED['dt9'][0]]
+    assert _column(out, results_type, 't9')[1] == [-TIME_MAX_NS]
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+@pytest.mark.parametrize(
+    'name, value', [
+        ('dt9', '9999-12-31 23:59:59.999999999'),
+        ('dt9', '2262-04-11 23:47:16.854775808'),
+        ('ts9', '1000-01-01 00:00:00.000000000'),
+        # The smallest int64 is NaT
+        ('ts9', '1677-09-21 00:12:43.145224192'),
+    ],
+)
+def test_frames_reject_out_of_range(results_type: str, name: str, value: str) -> None:
+    rows = _frame_rows(results_type)
+    i = [x.name for x in FRAME_DESC].index(name)
+    rows = rows[:1] + [rows[1][:i] + (value,) + rows[1][i + 1:]]
+    with pytest.raises(s2.DataError) as exc:
+        _format(results_type, FRAME_DESC, rows)
+    assert f"'{name}'" in str(exc.value)
+    assert '1677-09-21' in str(exc.value)
+
+
+@requires_frames
+@pytest.mark.parametrize(
+    'name, value', [
+        ('dt9', '2026-02-31 03:04:05.123456789'),
+        ('dt9', '2026-01-02 03:04:05.12345678x'),
+        ('dt9', '2026-01-02 03:04:05.123456'),
+        ('t9', '1:02:3.000000000'),
+        ('t9', '1:02:03.123456'),
+    ],
+)
+def test_frames_reject_malformed(name: str, value: str) -> None:
+    i = [x.name for x in FRAME_DESC].index(name)
+    rows = _frame_rows('numpy')
+    rows = rows[:1] + [rows[1][:i] + (value,) + rows[1][i + 1:]]
+    with pytest.raises(s2.DataError) as exc:
+        _format('numpy', FRAME_DESC, rows)
+    assert str(exc.value) == \
+        f"column '{name}' has a value that can not be read as nanoseconds: {value!r}"
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_frames_all_null_ns_columns(results_type: str) -> None:
+    rows = [(None, None, None, None, 1)]
+    out = _format(results_type, FRAME_DESC, rows)
+    assert _column(out, results_type, 'dt9') == \
+        (EXPECTED_DTYPES[results_type][0], [None])
+    assert _column(out, results_type, 't9') == \
+        (EXPECTED_DTYPES[results_type][2], [None])
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', ['numpy', 'pandas', 'arrow'])
+def test_frames_take_user_converter_values(results_type: str) -> None:
+    # A user converter for the type code can hand the builder objects
+    rows = [(
+        dt(2026, 1, 2, 3, 4, 5, 123456), None,
+        td(hours=-1, microseconds=-1), None, 1,
+    )]
+    out = _format(results_type, FRAME_DESC, rows)
+    assert _column(out, results_type, 'dt9')[1] == \
+        [FRAME_EXPECTED['dt9'][0] - 789]
+    assert _column(out, results_type, 't9')[1] == [-3600000001000]
+
+
+@requires_frames
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_frames_end_to_end(mode: str, results_type: str) -> None:
+    columns = [(x.name, x.type_code, x.scale) for x in FRAME_DESC[:4]]
+    rows = [x[:4] for x in FRAME_ROWS]
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        result, out = _read(mode, rows, columns=columns, results_type=results_type)
+        out = _format(results_type, list(result.description), out)
+    for name in ('dt9', 'ts9', 't9'):
+        assert _column(out, results_type, name)[1] == FRAME_EXPECTED[name], name
+    assert _truncation_warnings(record) == []
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_http_frames_end_to_end(results_type: str) -> None:
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter('always')
+        cur = _http_execute(results_type=results_type)
+        out = cur.fetchall()
+    assert _column(out, results_type, 'dt9')[1] == [FRAME_EXPECTED['dt9'][0], None]
+    assert _column(out, results_type, 'ts9')[1] == \
+        [FRAME_EXPECTED['dt9'][0] - 789, None]
+    assert _column(out, results_type, 't9')[1] == [-TIME_MAX_NS, None]
+    # Scale 0 as far as the metadata says, and no value says otherwise
+    assert _column(out, results_type, 't6')[1] == [45296000001, None]
+    assert _truncation_warnings(record) == []
