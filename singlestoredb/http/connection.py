@@ -657,6 +657,12 @@ class Cursor(connection.Cursor):
                         prec, scale = get_precision_scale(col['dataType'])
                         converter = http_converters.get(type_code, None)
 
+                        # TIMESTAMP(n), TIME(n) and DATETIME(n) carry the fsp
+                        # as the only argument; report it as the scale, as the
+                        # MySQL protocol does.
+                        if type_code in (7, 11, 12):
+                            scale = prec or 0
+
                         if 'UNSIGNED' in data_type:
                             flags = 32
 
