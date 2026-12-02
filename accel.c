@@ -2053,7 +2053,9 @@ static PyObject *read_row_from_packet(
     for (unsigned long i = 0; i < py_state->n_cols; i++) {
 
         read_length_coded_string(&data, &data_l, &out, &out_l, &is_null);
-        end = out[out_l];
+        // A NULL does not set out, which is still NULL if no earlier column
+        // in the row had a value; end is only used for values.
+        end = (is_null) ? '\0' : out[out_l];
 
         orig_out = out;
         orig_out_l = out_l;
