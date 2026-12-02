@@ -812,3 +812,13 @@ def test_frames_reject_non_ascii_bytes() -> None:
     value = '2026-01-02 03:04:05.12345678\xe9'.encode()
     with pytest.raises(s2.DataError):
         _format('numpy', ONLY_NS_DESC[:1], [(value,)])
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_null_first_column(mode: str) -> None:
+    # A row starting with NULL: the extension used to read past an unset
+    # pointer here. Optimized builds often skip the read, so this only
+    # crashes reliably in an unoptimized build (and in MSVC win32 wheels).
+    columns = [('x', 5, 31), ('t0', 11, 0)]
+    _, rows = _read(mode, [(None, '12:34:56'), (None, None)], columns=columns)
+    assert rows == [(None, td(hours=12, minutes=34, seconds=56)), (None, None)]
