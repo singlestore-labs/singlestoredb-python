@@ -753,3 +753,62 @@ def test_http_frames_end_to_end(results_type: str) -> None:
     # Scale 0 as far as the metadata says, and no value says otherwise
     assert _column(out, results_type, 't6')[1] == [45296000001, None]
     assert _truncation_warnings(record) == []
+
+
+ONLY_NS_DESC = FRAME_DESC[:3]
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+@pytest.mark.parametrize('as_list', [False, True])
+def test_frames_only_ns_columns(results_type: str, as_list: bool) -> None:
+    # Data API rows are lists when no column has a converter
+    rows = [x[:3] for x in FRAME_ROWS]
+    if as_list:
+        rows = [list(x) for x in rows]
+    out = _format(results_type, ONLY_NS_DESC, rows)
+    for name in ('dt9', 'ts9', 't9'):
+        assert _column(out, results_type, name)[1] == FRAME_EXPECTED[name], name
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_http_frames_only_ns_columns(results_type: str) -> None:
+    cur = _http_execute(
+        rows=[x[:1] for x in HTTP_ROWS], columns=HTTP_COLUMNS[:1],
+        results_type=results_type,
+    )
+    out = cur.fetchall()
+    assert _column(out, results_type, 'dt9')[1] == [FRAME_EXPECTED['dt9'][0], None]
+
+
+@requires_frames
+def test_frames_need_numpy(monkeypatch: Any) -> None:
+    from singlestoredb.utils import results
+    monkeypatch.setattr(results, 'get_numpy', lambda: None)
+    with pytest.raises(ImportError) as exc:
+        results.ns_array(['2026-01-02 03:04:05.123456789'], FRAME_DESC[0])
+    assert 'numpy' in str(exc.value)
+    assert "'dt9'" in str(exc.value)
+
+
+@requires_frames
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+def test_frames_without_unicode(mode: str, results_type: str) -> None:
+    columns = [(x.name, x.type_code, x.scale) for x in ONLY_NS_DESC]
+    rows = [x[:3] for x in FRAME_ROWS]
+    result, out = _read(
+        mode, rows, columns=columns, results_type=results_type,
+        use_unicode=False,
+    )
+    out = _format(results_type, list(result.description), out)
+    for name in ('dt9', 'ts9', 't9'):
+        assert _column(out, results_type, name)[1] == FRAME_EXPECTED[name], name
+
+
+@requires_frames
+def test_frames_reject_non_ascii_bytes() -> None:
+    value = '2026-01-02 03:04:05.12345678\xe9'.encode()
+    with pytest.raises(s2.DataError):
+        _format('numpy', ONLY_NS_DESC[:1], [(value,)])

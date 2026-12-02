@@ -210,6 +210,16 @@ def _objects_to_ns(
     return us * 1000
 
 
+def _ascii_or_bytes(x: Any) -> Any:
+    """Decode bytes (``use_unicode=False``); leave non-ASCII ones to be rejected."""
+    if isinstance(x, (bytes, bytearray)):
+        try:
+            return x.decode('ascii')
+        except UnicodeDecodeError:
+            return x
+    return x
+
+
 def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
     """
     Convert the values of a column with a scale above 6 to nanoseconds.
@@ -221,8 +231,8 @@ def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
     Parameters
     ----------
     values : Sequence[Any]
-        The column values: strings or None, or the datetimes / timedeltas
-        that a user converter returns
+        The column values: strings, bytes (with ``use_unicode=False``) or
+        None, or the datetimes / timedeltas that a user converter returns
     desc : Description
         The column metadata
 
@@ -231,6 +241,8 @@ def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
     DataError
         If a DATETIME or TIMESTAMP value is outside the int64 range
         (1677-09-21 to 2262-04-11), or a value can not be parsed
+    ImportError
+        If numpy is not installed
 
     Returns
     -------
@@ -239,6 +251,12 @@ def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
 
     """
     np: Any = get_numpy()
+    if np is None:
+        raise ImportError(
+            f'numpy is required to read column {desc.name!r} with nanosecond '
+            'precision into a DataFrame; install numpy',
+        )
+    values = [_ascii_or_bytes(x) for x in values]
     if desc.type_code == 11:
         placeholder, zeros = '0:00:00.000000000', set()
     else:
@@ -428,9 +446,10 @@ def _results_to_numpy_ns(
     """Build a numpy array with columns that need ``ns_array``."""
     np: Any = get_numpy()
     dtype = np.dtype(schema['dtype'])
-    # Load the scale-9 columns as objects, then parse them into place
+    # Load the scale-9 columns as objects, then parse them into place.
+    # Data API rows can be lists, which numpy reads as a dimension.
     staged = np.array(
-        rows, dtype=[
+        [tuple(x) for x in rows], dtype=[
             (name, object if is_ns(x) else dtype[i])
             for i, (name, x) in enumerate(zip(dtype.names, desc))
         ],
@@ -608,19 +627,17 @@ def _results_to_arrow_ns(
     names = [x[0] for x in desc]
     if not isinstance(rows[0], dict):
         rows = [dict(zip(names, x)) for x in rows]
-    # Load the other columns, then insert the parsed scale-9 ones
-    out = pa.Table.from_pylist(
-        rows, schema=pa.schema([
-            f for f, x in zip(schema['schema'], desc) if not is_ns(x)
-        ]),
-    )
-    for i, (field, x) in enumerate(zip(schema['schema'], desc)):
+    # Build every column, so a result of only scale-9 columns keeps its rows
+    arrays = []
+    for field, x in zip(schema['schema'], desc):
+        values = [row[x.name] for row in rows]
         if is_ns(x):
-            values = ns_array([row[x.name] for row in rows], x)
-            out = out.add_column(
-                i, field, pa.array(values, type=field.type, from_pandas=True),
+            arrays.append(
+                pa.array(ns_array(values, x), type=field.type, from_pandas=True),
             )
-    return out
+        else:
+            arrays.append(pa.array(values, type=field.type))
+    return pa.Table.from_arrays(arrays, schema=schema['schema'])
 
 
 def results_to_namedtuple(
