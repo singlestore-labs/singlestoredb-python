@@ -242,7 +242,7 @@ class SingleStoreDB:
     def connection_url(self) -> str:
         """Connection URL for the SingleStoreDB server."""
         dbname = f'/{self._database}' if self._database else ''
-        password = urllib.parse.quote_plus(self.password)
+        password = urllib.parse.quote(self.password, safe='')
         return f'singlestoredb://{self.user}:{password}@' + \
                f'localhost:{self.server_port}{dbname}'
 
@@ -250,7 +250,7 @@ class SingleStoreDB:
     def http_connection_url(self) -> str:
         """HTTP Connection URL for the SingleStoreDB server."""
         dbname = f'/{self._database}' if self._database else ''
-        password = urllib.parse.quote_plus(self.password)
+        password = urllib.parse.quote(self.password, safe='')
         return f'singlestoredb+http://{self.user}:{password}@' + \
                f'localhost:{self.data_api_port}{dbname}'
 

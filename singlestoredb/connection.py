@@ -21,7 +21,7 @@ from typing import Optional
 from typing import Tuple
 from typing import Union
 from urllib.parse import parse_qs
-from urllib.parse import unquote_plus
+from urllib.parse import unquote
 from urllib.parse import urlparse
 
 import sqlparams
@@ -281,13 +281,13 @@ def _parse_url(url: str) -> Dict[str, Any]:
         out['driver'] = parts.scheme.lower()
 
     if out.get('user'):
-        out['user'] = unquote_plus(out['user'])
+        out['user'] = unquote(out['user'])
 
     if out.get('password'):
-        out['password'] = unquote_plus(out['password'])
+        out['password'] = unquote(out['password'])
 
     if out.get('database'):
-        out['database'] = unquote_plus(out['database'])
+        out['database'] = unquote(out['database'])
 
     # Convert query string to parameters
     out.update({k.lower(): v[-1] for k, v in parse_qs(parts.query).items()})
