@@ -937,14 +937,16 @@ class Connection(BaseConnection):
             self._local_infile_stream = None
         return self._affected_rows
 
-    def next_result(self, unbuffered=False):
+    def next_result(self, unbuffered=False, warn_ns=True):
         """
         Retrieve the next result set.
 
         Internal use only.
 
         """
-        self._affected_rows = self._read_query_result(unbuffered=unbuffered)
+        self._affected_rows = self._read_query_result(
+            unbuffered=unbuffered, warn_ns=warn_ns,
+        )
         return self._affected_rows
 
     def affected_rows(self):
@@ -1309,7 +1311,7 @@ class Connection(BaseConnection):
                 CR.CR_SERVER_GONE_ERROR, f'MySQL server has gone away ({e!r})',
             )
 
-    def _read_query_result(self, unbuffered=False):
+    def _read_query_result(self, unbuffered=False, warn_ns=True):
         self._result = None
         if unbuffered:
             result = self.resultclass(self, unbuffered=unbuffered)
@@ -1319,6 +1321,10 @@ class Connection(BaseConnection):
         self._result = result
         if result.server_status is not None:
             self.server_status = result.server_status
+        # Warn last: if the warning is an error, the result must already be
+        # stored so the next command can drain any result sets after it
+        if warn_ns and not unbuffered:
+            result._warn_ns_truncated()
         return result.affected_rows
 
     def insert_id(self):
@@ -1348,8 +1354,9 @@ class Connection(BaseConnection):
             if self._result.unbuffered_active:
                 warnings.warn('Previous unbuffered result was left incomplete')
                 self._result._finish_unbuffered_query()
+            # Nobody sees these results, so don't warn about them
             while self._result.has_next:
-                self.next_result()
+                self.next_result(warn_ns=False)
             self._result = None
 
         if isinstance(sql, str):
@@ -1874,7 +1881,6 @@ class MySQLResult:
 
         self.affected_rows = len(rows)
         self.rows = tuple(rows)
-        self._warn_ns_truncated()
 
     def _warn_ns_truncated(self):
         """Warn, once per result set, if nanosecond digits were dropped."""
@@ -1987,9 +1993,7 @@ class MySQLResultSV(MySQLResult):
         return converters.decoders[field_type]
 
     def _read_rowdata_packet(self, *args, **kwargs):
-        out = _singlestoredb_accel.read_rowdata_packet(self, False, *args, **kwargs)
-        self._warn_ns_truncated()
-        return out
+        return _singlestoredb_accel.read_rowdata_packet(self, False, *args, **kwargs)
 
     def _read_rowdata_packet_unbuffered(self, *args, **kwargs):
         out = _singlestoredb_accel.read_rowdata_packet(self, True, *args, **kwargs)

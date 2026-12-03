@@ -123,6 +123,8 @@ EXACT_ROWS = [
 ]
 
 EOF_PACKET = b'\xfe\x00\x00\x02\x00'
+# SERVER_STATUS_AUTOCOMMIT | SERVER_MORE_RESULTS_EXISTS
+MORE_RESULTS_EOF_PACKET = b'\xfe\x00\x00\x0a\x00'
 
 
 def _lcs(value: Optional[str]) -> bytes:
@@ -134,11 +136,12 @@ def _lcs(value: Optional[str]) -> bytes:
     return bytes([len(data)]) + data
 
 
-def _result_stream(
+def _result_payloads(
     columns: Sequence[Tuple[str, int, int]],
     rows: Sequence[Sequence[Optional[str]]],
-) -> bytes:
-    """Build the packets of a text protocol result set."""
+    more: bool = False,
+) -> List[bytes]:
+    """Build the packet payloads of a text protocol result set."""
     payloads = [bytes([len(columns)])]
     for name, type_code, scale in columns:
         payloads.append(
@@ -147,7 +150,20 @@ def _result_stream(
         )
     payloads.append(EOF_PACKET)
     payloads.extend(b''.join(_lcs(x) for x in row) for row in rows)
-    payloads.append(EOF_PACKET)
+    payloads.append(MORE_RESULTS_EOF_PACKET if more else EOF_PACKET)
+    return payloads
+
+
+def _result_stream(
+    columns: Sequence[Tuple[str, int, int]],
+    rows: Sequence[Sequence[Optional[str]]],
+    *more: Sequence[Sequence[Optional[str]]],
+) -> bytes:
+    """Build the packets of a text protocol result set, then one per ``more``."""
+    sets = [rows, *more]
+    payloads = []
+    for i, x in enumerate(sets):
+        payloads.extend(_result_payloads(columns, x, more=i < len(sets) - 1))
     return b''.join(
         struct.pack('<I', len(p))[:3] + bytes([(i + 1) % 256]) + p
         for i, p in enumerate(payloads)
@@ -160,6 +176,17 @@ def _as_tuple(row: Any) -> Tuple[Any, ...]:
     return tuple(row)
 
 
+def _fake_conn(mode: str, stream: bytes, **kwargs: Any) -> Any:
+    """A connection that reads ``stream`` as the server's response."""
+    conn = connect(defer_connect=True, pure_python=(mode == 'pure'), **kwargs)
+    conn._rfile = io.BytesIO(stream)
+    conn._sock = types.SimpleNamespace(
+        settimeout=lambda timeout: None, sendall=lambda data: None,
+    )
+    conn._next_seq_id = 1
+    return conn
+
+
 def _read(
     mode: str,
     rows: Sequence[Sequence[Optional[str]]],
@@ -168,11 +195,9 @@ def _read(
     **kwargs: Any,
 ) -> Tuple[Any, List[Tuple[Any, ...]]]:
     """Decode a result set the way a cursor would, without a server."""
-    conn = connect(defer_connect=True, pure_python=(mode == 'pure'), **kwargs)
-    conn._rfile = io.BytesIO(_result_stream(columns, rows))
-    conn._sock = types.SimpleNamespace(settimeout=lambda timeout: None)
-    conn._next_seq_id = 1
-    result = conn.resultclass(conn, unbuffered=unbuffered)
+    conn = _fake_conn(mode, _result_stream(columns, rows), **kwargs)
+    conn._read_query_result(unbuffered=unbuffered)
+    result = conn._result
     if unbuffered:
         # The accelerated reader returns every remaining row without a count
         args = () if mode == 'pure' else (1,)
@@ -183,7 +208,6 @@ def _read(
                 break
             out.append(row)
     else:
-        result.read()
         out = list(result.rows)
     return result, [_as_tuple(x) for x in out]
 
@@ -295,6 +319,24 @@ def test_warning_as_error_propagates(mode: str) -> None:
         warnings.simplefilter('error', NanosecondTruncationWarning)
         with pytest.raises(NanosecondTruncationWarning):
             _read(mode, [x[0] for x in CORPUS])
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_warning_as_error_keeps_result_for_drain(mode: str) -> None:
+    # The first of two result sets truncates; the second must still drain
+    rows = [x[0] for x in CORPUS]
+    conn = _fake_conn(mode, _result_stream(COLUMNS, rows, rows))
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', NanosecondTruncationWarning)
+        with pytest.raises(NanosecondTruncationWarning):
+            conn._read_query_result()
+        assert conn._result is not None
+        assert conn._result.has_next
+        assert len(conn._result.rows) == len(rows)
+        # What _execute_command does before the next command, without warning
+        conn.next_result(warn_ns=False)
+    assert not conn._result.has_next
+    assert conn._rfile.read() == b''
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -690,12 +732,16 @@ def test_frames_reject_out_of_range(results_type: str, name: str, value: str) ->
         ('dt9', '2026-01-02 03:04:05.1234567891'),
         ('dt9', '2026-01-02 03:04:05.123456789123'),
         ('dt9', '2026-01-02 03:04:05.12345678\xe9'),
+        # Below '0', which wraps in the parser's uint8 digits
+        ('dt9', '2026-01-02 03:04:05./23456789'),
         ('t9', '1:02:3.000000000'),
         ('t9', '1:02:03.123456'),
         ('t9', '838:59:59.9999999991'),
         ('t9', '-838:59:59.9999999991'),
         ('t9', '-838:59:59.99999999912'),
         ('t9', '1:02:03.12345678\xe9'),
+        ('t9', '1:02:03./23456789'),
+        ('t9', '1:0/:03.123456789'),
     ],
 )
 def test_frames_reject_malformed(name: str, value: str) -> None:
@@ -733,6 +779,72 @@ def test_frames_take_user_converter_values(results_type: str) -> None:
     assert _column(out, results_type, 't9')[1] == [-3600000001000]
 
 
+NS_CONVERTER_VALUES = [
+    # (column, value from a converter, int64 ns or None for null)
+    ('dt9', 'pd.Timestamp("2026-01-02 03:04:05.123456789")', FRAME_EXPECTED['dt9'][0]),
+    ('dt9', 'pd.Timestamp("1969-12-31 23:59:59.999999999")', -1),
+    (
+        'dt9', 'np.datetime64("2026-01-02T03:04:05.123456789", "ns")',
+        FRAME_EXPECTED['dt9'][0],
+    ),
+    ('dt9', 'np.datetime64(-1, "ns")', -1),
+    ('dt9', 'np.datetime64(NS_MAX, "ns")', NS_MAX),
+    ('dt9', 'np.datetime64(-NS_MAX, "ns")', -NS_MAX),
+    ('dt9', 'np.datetime64("2026-01-02T03:04:05", "s")', _dt_ns('2026-01-02 03:04:05.0')),
+    ('dt9', 'np.datetime64("NaT")', None),
+    ('dt9', 'pd.NaT', None),
+    ('t9', 'pd.Timedelta(-1, "ns")', -1),
+    ('t9', 'pd.Timedelta(TIME_MAX_NS, "ns")', TIME_MAX_NS),
+    ('t9', 'np.timedelta64(-3600000000001, "ns")', -3600000000001),
+    ('t9', 'np.timedelta64("NaT")', None),
+]
+
+
+@requires_frames
+@pytest.mark.parametrize('results_type', ['numpy', 'pandas', 'arrow'])
+@pytest.mark.parametrize('name, value, expected', NS_CONVERTER_VALUES)
+def test_frames_keep_converter_ns(
+    results_type: str, name: str, value: str, expected: Optional[int],
+) -> None:
+    # pandas and numpy values carry nanoseconds that datetime fields don't
+    import pandas as pd  # noqa: F811
+    desc = [x for x in FRAME_DESC if x.name == name]
+    value = eval(value, dict(pd=pd, np=np, NS_MAX=NS_MAX, TIME_MAX_NS=TIME_MAX_NS))
+    out = _format(results_type, desc, [(value,), (None,)])
+    assert _column(out, results_type, name)[1] == [expected, None]
+
+
+@requires_frames
+@pytest.mark.parametrize(
+    'value', [
+        np.datetime64('9999-01-01') if has_numpy else None,
+        np.datetime64(NS_MAX // 1000 + 1, 'us') if has_numpy else None,
+        np.datetime64(-(NS_MAX // 1000) - 1, 'us') if has_numpy else None,
+        dt(2262, 4, 11, 23, 47, 16, 854776),
+    ],
+)
+def test_frames_reject_converter_out_of_range(value: Any) -> None:
+    with pytest.raises(s2.DataError) as exc:
+        _format('numpy', FRAME_DESC[:1], [(value,)])
+    assert '1677-09-21' in str(exc.value)
+
+
+@requires_frames
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('results_type', ['numpy', 'pandas', 'arrow'])
+def test_frames_end_to_end_ns_converter(mode: str, results_type: str) -> None:
+    import pandas as pd  # noqa: F811
+    conv = dict(conversions)
+    conv[12] = pd.Timestamp
+    columns = [(x.name, x.type_code, x.scale) for x in FRAME_DESC[:1]]
+    result, out = _read(
+        mode, [x[:1] for x in FRAME_ROWS], columns=columns,
+        conv=conv, results_type=results_type,
+    )
+    out = _format(results_type, list(result.description), out)
+    assert _column(out, results_type, 'dt9')[1] == FRAME_EXPECTED['dt9']
+
+
 @requires_frames
 @pytest.mark.parametrize('mode', MODES)
 @pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
@@ -746,6 +858,31 @@ def test_frames_end_to_end(mode: str, results_type: str) -> None:
     for name in ('dt9', 'ts9', 't9'):
         assert _column(out, results_type, name)[1] == FRAME_EXPECTED[name], name
     assert _truncation_warnings(record) == []
+
+
+@requires_frames
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('results_type', DATAFRAME_TYPES)
+@pytest.mark.parametrize('buffered', [True, False])
+@pytest.mark.parametrize('only_id', [False, True])
+def test_cursor_fetchall(
+    mode: str, results_type: str, buffered: bool, only_id: bool,
+) -> None:
+    # Each row is formatted once, unbuffered too (SSCursor.fetchall)
+    desc = FRAME_DESC[4:] if only_id else FRAME_DESC
+    columns = [(x.name, x.type_code, x.scale) for x in desc]
+    rows = [
+        [None if v is None else str(v) for v in x[-len(desc):]] for x in FRAME_ROWS
+    ]
+    conn = _fake_conn(
+        mode, _result_stream(columns, rows),
+        results_type=results_type, buffered=buffered,
+    )
+    cur = conn.cursor()
+    cur.execute('SELECT 1')
+    out = cur.fetchall()
+    for name in [x.name for x in desc if x.name != 'dt6']:
+        assert _column(out, results_type, name)[1] == FRAME_EXPECTED[name], name
 
 
 @requires_frames
