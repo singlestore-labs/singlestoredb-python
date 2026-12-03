@@ -563,7 +563,7 @@ def float32_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.float32)
 
-    return map(float, json_loads(x))
+    return list(map(float, json_loads(x)))
 
 
 def float32_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -621,7 +621,7 @@ def float16_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.float16)
 
-    return map(float, json_loads(x))
+    return list(map(float, json_loads(x)))
 
 
 def float16_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -679,7 +679,7 @@ def float64_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.float64)
 
-    return map(float, json_loads(x))
+    return list(map(float, json_loads(x)))
 
 
 def float64_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -737,7 +737,7 @@ def int8_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.int8)
 
-    return map(int, json_loads(x))
+    return list(map(int, json_loads(x)))
 
 
 def int8_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -795,7 +795,7 @@ def int16_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.int16)
 
-    return map(int, json_loads(x))
+    return list(map(int, json_loads(x)))
 
 
 def int16_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -853,7 +853,7 @@ def int32_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.int32)
 
-    return map(int, json_loads(x))
+    return list(map(int, json_loads(x)))
 
 
 def int32_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -911,7 +911,7 @@ def int64_vector_json_or_none(x: Optional[str]) -> Optional[Any]:
     if np is not None:
         return np.array(json_loads(x), dtype=np.int64)
 
-    return map(int, json_loads(x))
+    return list(map(int, json_loads(x)))
 
 
 def int64_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
@@ -941,7 +941,7 @@ def int64_vector_or_none(x: Optional[bytes]) -> Optional[Any]:
     if np is not None:
         return np.frombuffer(x, dtype=np.int64)
 
-    return struct.unpack(f'<{len(x)//8}l', x)
+    return struct.unpack(f'<{len(x)//8}q', x)
 
 
 def bson_or_none(x: Optional[bytes]) -> Optional[Any]:
