@@ -3,6 +3,8 @@
 """URLs built by singlestoredb.alchemy.create_engine."""
 import unittest
 
+from singlestoredb.config import option_context
+
 try:
     from singlestoredb.alchemy import create_engine
     from singlestoredb.alchemy import has_sqlalchemy
@@ -39,7 +41,9 @@ class TestAlchemyURL(unittest.TestCase):
                 assert url.host == 'example.com'
 
     def test_password_without_user(self):
-        url = self.engine_url(password='a/b')
+        # Pin the user option so an exported SINGLESTOREDB_USER can't fill it in.
+        with option_context('user', None):
+            url = self.engine_url(password='a/b')
         assert url.username == ''
         assert url.password == 'a/b'
         assert url.host == 'example.com'
