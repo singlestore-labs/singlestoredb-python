@@ -77,13 +77,20 @@ def create_engine(*args: Any, **kwargs: Any) -> Any:
     elif not driver.startswith('singlestoredb'):
         driver = f'singlestoredb+{driver}'
 
+    # safe='' so a / in the user or password is escaped too; left bare,
+    # a / in the user ends it and SQLAlchemy reads the rest as the host.
+    if user is not None:
+        user = quote(user, safe='')
+    if password is not None:
+        password = quote(password, safe='')
+
     if user is not None and password is not None:
-        url = f'{driver}://{quote(user)}:{quote(password)}@' \
+        url = f'{driver}://{user}:{password}@' \
               f'{host}:{port}/{quote(database)}'
     elif user is not None:
-        url = f'{driver}://{quote(user)}@{host}:{port}/{quote(database)}'
+        url = f'{driver}://{user}@{host}:{port}/{quote(database)}'
     elif password is not None:
-        url = f'{driver}://:{quote(password)}@{host}:{port}/{quote(database)}'
+        url = f'{driver}://:{password}@{host}:{port}/{quote(database)}'
     else:
         url = f'{driver}://{host}:{port}/{quote(database)}'
 
