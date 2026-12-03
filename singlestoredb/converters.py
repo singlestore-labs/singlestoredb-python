@@ -561,6 +561,12 @@ def ns_truncating(
     return convert
 
 
+def cast_as_char(name: str) -> str:
+    """Return ``CAST(`name` AS CHAR)``, for messages that suggest it."""
+    quoted = name.replace('`', '``')
+    return f'CAST(`{quoted}` AS CHAR)'
+
+
 def warn_ns_truncated(name: str) -> None:
     """Emit a NanosecondTruncationWarning for column ``name``."""
     from .warnings import NanosecondTruncationWarning
@@ -579,7 +585,7 @@ def warn_ns_truncated(name: str) -> None:
         f"column '{name}' has values with nonzero digits below a microsecond, "
         'which were truncated to fit datetime.datetime / datetime.timedelta; '
         'use a DataFrame results type (numpy, pandas, polars or arrow) or '
-        f'CAST({name} AS CHAR) to get the exact values',
+        f'{cast_as_char(name)} to get the exact values',
         NanosecondTruncationWarning,
         stacklevel=stacklevel,
     )
