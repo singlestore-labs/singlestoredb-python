@@ -255,7 +255,7 @@ def test_scalars_truncate_and_warn_once(
     messages = _truncation_warnings(record)
     assert len(messages) == 1, messages
     assert "'dt9'" in messages[0], messages[0]
-    assert 'CAST(dt9 AS CHAR)' in messages[0], messages[0]
+    assert 'CAST(`dt9` AS CHAR)' in messages[0], messages[0]
 
 
 @pytest.mark.parametrize('mode', MODES)
@@ -676,6 +676,7 @@ def test_frames_reject_out_of_range(results_type: str, name: str, value: str) ->
     with pytest.raises(s2.DataError) as exc:
         _format(results_type, FRAME_DESC, rows)
     assert f"'{name}'" in str(exc.value)
+    assert f'CAST(`{name}` AS CHAR)' in str(exc.value)
     assert '1677-09-21' in str(exc.value)
 
 
@@ -685,8 +686,16 @@ def test_frames_reject_out_of_range(results_type: str, name: str, value: str) ->
         ('dt9', '2026-02-31 03:04:05.123456789'),
         ('dt9', '2026-01-02 03:04:05.12345678x'),
         ('dt9', '2026-01-02 03:04:05.123456'),
+        # Longer than the parser's fixed-width buffers
+        ('dt9', '2026-01-02 03:04:05.1234567891'),
+        ('dt9', '2026-01-02 03:04:05.123456789123'),
+        ('dt9', '2026-01-02 03:04:05.12345678\xe9'),
         ('t9', '1:02:3.000000000'),
         ('t9', '1:02:03.123456'),
+        ('t9', '838:59:59.9999999991'),
+        ('t9', '-838:59:59.9999999991'),
+        ('t9', '-838:59:59.99999999912'),
+        ('t9', '1:02:03.12345678\xe9'),
     ],
 )
 def test_frames_reject_malformed(name: str, value: str) -> None:
@@ -780,6 +789,20 @@ def test_http_frames_only_ns_columns(results_type: str) -> None:
     )
     out = cur.fetchall()
     assert _column(out, results_type, 'dt9')[1] == [FRAME_EXPECTED['dt9'][0], None]
+
+
+@requires_frames
+@pytest.mark.parametrize('as_list', [False, True])
+def test_arrow_duplicate_names(as_list: bool) -> None:
+    # SELECT a.dt9, b.dt9: each column keeps its own values
+    desc = [FRAME_DESC[0], FRAME_DESC[0], FRAME_DESC[4]]
+    rows = [(FRAME_ROWS[0][0], FRAME_ROWS[3][0], 1)]
+    if as_list:
+        rows = [list(x) for x in rows]
+    out = _format('arrow', desc, rows)
+    assert out.column_names == ['dt9', 'dt9', 'id']
+    assert out.column(0).cast(pa.int64()).to_pylist() == [FRAME_EXPECTED['dt9'][0]]
+    assert out.column(1).cast(pa.int64()).to_pylist() == [FRAME_EXPECTED['dt9'][3]]
 
 
 @requires_frames

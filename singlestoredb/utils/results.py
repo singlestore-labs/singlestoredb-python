@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     import polars
     import pyarrow
 
+from ..converters import cast_as_char
 from ..converters import ZERO_DATETIMES
 from ..exceptions import DataError
 from ._lazy_import import get_numpy
@@ -123,7 +124,7 @@ def _ns_range_error(desc: Description) -> DataError:
     return DataError(
         msg=f"column '{desc.name}' has a value outside the range of "
         f'nanosecond timestamps ({NS_RANGE}); use a tuple, dict or '
-        f'namedtuple results type, or CAST({desc.name} AS CHAR), to read it',
+        f'namedtuple results type, or {cast_as_char(desc.name)}, to read it',
     )
 
 
@@ -138,7 +139,8 @@ def _datetime_strs_to_ns(
     np: Any, values: List[str], desc: Description,
 ) -> 'numpy.ndarray':
     """Parse 'YYYY-MM-DD HH:MM:SS.fffffffff' strings to int64 nanoseconds."""
-    strs = np.array(values, dtype='U29')
+    # One wider than a valid value, so longer ones fail the length check
+    strs = np.array(values, dtype='U30')
     raw = np.frombuffer(strs.astype('S29').tobytes(), dtype=np.uint8)
     raw = raw.reshape(-1, 29)
     frac = raw[:, 20:].astype(np.int64) - ord('0')
@@ -169,7 +171,8 @@ def _time_strs_to_ns(
     np: Any, values: List[str], desc: Description,
 ) -> 'numpy.ndarray':
     """Parse '[-]H[HH]:MM:SS.fffffffff' strings to int64 nanoseconds."""
-    strs = np.array(values, dtype='U20')
+    # One wider than a valid value, so longer ones fail the length check
+    strs = np.array(values, dtype='U21')
     neg = np.char.startswith(strs, '-')
     strs = np.char.lstrip(strs, '-')
     lens = np.char.str_len(strs)
@@ -268,6 +271,9 @@ def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
     if not values:
         out = np.zeros(0, dtype=np.int64)
     elif all(type(x) is str for x in values):
+        for x in values:
+            if not x.isascii():
+                raise _ns_format_error(desc, x)
         if desc.type_code == 11:
             out = _time_strs_to_ns(np, values, desc)
         else:
@@ -624,13 +630,13 @@ def _results_to_arrow_ns(
 ) -> 'pyarrow.Table':
     """Build an Arrow Table with columns that need ``ns_array``."""
     pa: Any = get_pyarrow()
-    names = [x[0] for x in desc]
-    if not isinstance(rows[0], dict):
-        rows = [dict(zip(names, x)) for x in rows]
-    # Build every column, so a result of only scale-9 columns keeps its rows
+    if isinstance(rows[0], dict):
+        rows = [tuple(row[x.name] for x in desc) for row in rows]
+    # Build every column, so a result of only scale-9 columns keeps its rows.
+    # Index by position: a name can appear twice (SELECT a.t, b.t).
     arrays = []
-    for field, x in zip(schema['schema'], desc):
-        values = [row[x.name] for row in rows]
+    for i, (field, x) in enumerate(zip(schema['schema'], desc)):
+        values = [row[i] for row in rows]
         if is_ns(x):
             arrays.append(
                 pa.array(ns_array(values, x), type=field.type, from_pandas=True),
