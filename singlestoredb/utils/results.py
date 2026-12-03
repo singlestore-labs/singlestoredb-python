@@ -135,6 +135,16 @@ def _ns_format_error(desc: Description, value: Any) -> DataError:
     )
 
 
+def _digits_to_int(np: Any, digits: 'numpy.ndarray') -> 'numpy.ndarray':
+    """Read each row of a uint8 matrix of digits as one int64."""
+    # Column by column, so no int64 copy of the matrix is made
+    out = np.zeros(len(digits), dtype=np.int64)
+    for i in range(digits.shape[1]):
+        out *= 10
+        out += digits[:, i]
+    return out
+
+
 def _datetime_strs_to_ns(
     np: Any, values: List[str], desc: Description,
 ) -> 'numpy.ndarray':
@@ -143,9 +153,10 @@ def _datetime_strs_to_ns(
     strs = np.array(values, dtype='U30')
     raw = np.frombuffer(strs.astype('S29').tobytes(), dtype=np.uint8)
     raw = raw.reshape(-1, 29)
-    frac = raw[:, 20:].astype(np.int64) - ord('0')
+    # uint8, so a byte below '0' wraps above 9
+    frac = raw[:, 20:] - np.uint8(ord('0'))
     bad = (np.char.str_len(strs) != 29) | (raw[:, 19] != ord('.')) | \
-        ((frac < 0) | (frac > 9)).any(axis=1)
+        (frac > 9).any(axis=1)
     if bad.any():
         raise _ns_format_error(desc, values[int(bad.argmax())])
     try:
@@ -157,7 +168,7 @@ def _datetime_strs_to_ns(
             except ValueError:
                 raise _ns_format_error(desc, x) from None
         raise
-    frac = frac @ (10 ** np.arange(8, -1, -1, dtype=np.int64))
+    frac = _digits_to_int(np, frac)
     # secs * 10**9 + frac must fit in an int64 without being NaT
     lo, hi = divmod(-_MAX_NS, 10**9)
     top, top_frac = divmod(_MAX_NS, 10**9)
@@ -165,6 +176,10 @@ def _datetime_strs_to_ns(
             (secs > top) | ((secs == top) & (frac > top_frac))).any():
         raise _ns_range_error(desc)
     return secs * 10**9 + frac
+
+
+# Columns of HHH:MM:SS.fffffffff that hold digits
+_TIME_DIGITS = [i for i in range(19) if i not in (3, 6, 9)]
 
 
 def _time_strs_to_ns(
@@ -179,19 +194,38 @@ def _time_strs_to_ns(
     # Pad the hours to 3 digits: HHH:MM:SS.fffffffff
     raw = np.frombuffer(np.char.zfill(strs, 19).astype('S19').tobytes(), dtype=np.uint8)
     raw = raw.reshape(-1, 19)
-    digits = raw.astype(np.int64) - ord('0')
-    seps = [3, 6, 9]
+    # uint8, so a byte below '0' wraps above 9
+    digits = raw - np.uint8(ord('0'))
     bad = (lens < 17) | (lens > 19) | (raw[:, 3] != ord(':')) | \
         (raw[:, 6] != ord(':')) | (raw[:, 9] != ord('.')) | \
-        ((np.delete(digits, seps, axis=1) < 0) |
-         (np.delete(digits, seps, axis=1) > 9)).any(axis=1)
+        (digits[:, _TIME_DIGITS] > 9).any(axis=1)
     if bad.any():
         raise _ns_format_error(desc, values[int(bad.argmax())])
-    secs = (digits[:, 0] * 100 + digits[:, 1] * 10 + digits[:, 2]) * 3600 + \
-        (digits[:, 4] * 10 + digits[:, 5]) * 60 + \
-        digits[:, 7] * 10 + digits[:, 8]
-    out = secs * 10**9 + digits[:, 10:] @ (10 ** np.arange(8, -1, -1, dtype=np.int64))
+    secs = _digits_to_int(np, digits[:, 0:3]) * 3600 + \
+        _digits_to_int(np, digits[:, 4:6]) * 60 + _digits_to_int(np, digits[:, 7:9])
+    out = secs * 10**9 + _digits_to_int(np, digits[:, 10:])
     return np.where(neg, -out, out)
+
+
+# numpy time units finer than a microsecond, and how many make one
+_PER_US = {'ns': 10**3, 'ps': 10**6, 'fs': 10**9, 'as': 10**12}
+
+
+def _sub_us_ns(np: Any, x: Any) -> int:
+    """Return the nanoseconds below the microsecond of ``x``, 0 to 999."""
+    if isinstance(x, (np.datetime64, np.timedelta64)):
+        # From the integer in x's own unit: numpy arithmetic in [ns] can wrap
+        unit, count = np.datetime_data(x.dtype)
+        per_us = _PER_US.get(unit)
+        if per_us is None:
+            return 0
+        return int(x.astype(np.int64)) * count % per_us * 1000 // per_us
+    # pandas Timestamp and Timedelta; numpy reads only the datetime fields
+    if isinstance(x, datetime.datetime):
+        return getattr(x, 'nanosecond', 0)
+    if isinstance(x, datetime.timedelta):
+        return getattr(x, 'nanoseconds', 0)
+    return 0
 
 
 def _objects_to_ns(
@@ -208,9 +242,20 @@ def _objects_to_ns(
             except (TypeError, ValueError):
                 raise _ns_format_error(desc, x) from None
         raise
-    if (np.abs(us) > _MAX_NS // 1000).any():
+    # Nulls (None) came out as NaT; leave them for the caller
+    nat = us == np.iinfo(np.int64).min
+    sub = np.fromiter(
+        (0 if null else _sub_us_ns(np, x) for x, null in zip(values, nat)),
+        dtype=np.int64, count=len(values),
+    )
+    # us * 1000 + sub must fit in an int64 without being NaT
+    lo, lo_sub = divmod(-_MAX_NS, 1000)
+    hi, hi_sub = divmod(_MAX_NS, 1000)
+    out_of_range = (us < lo) | ((us == lo) & (sub < lo_sub)) | \
+        (us > hi) | ((us == hi) & (sub > hi_sub))
+    if (out_of_range & ~nat).any():
         raise _ns_range_error(desc)
-    return us * 1000
+    return np.where(nat, us, us * 1000 + sub)
 
 
 def _ascii_or_bytes(x: Any) -> Any:
@@ -235,7 +280,8 @@ def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
     ----------
     values : Sequence[Any]
         The column values: strings, bytes (with ``use_unicode=False``) or
-        None, or the datetimes / timedeltas that a user converter returns
+        None, or the datetimes / timedeltas (pandas and numpy ones too) that
+        a user converter returns
     desc : Description
         The column metadata
 
@@ -279,9 +325,17 @@ def ns_array(values: Sequence[Any], desc: Description) -> 'numpy.ndarray':
         else:
             out = _datetime_strs_to_ns(np, values, desc)
     elif all(
-        isinstance(x, (str, datetime.datetime, datetime.timedelta)) for x in values
+        isinstance(
+            x, (
+                str, datetime.datetime, datetime.timedelta,
+                np.datetime64, np.timedelta64,
+            ),
+        ) for x in values
     ):
-        values = [None if null else x for x, null in zip(values, nulls)]
+        # NaT, from numpy or pandas, is the only value not equal to itself
+        values = [
+            None if null or x != x else x for x, null in zip(values, nulls)
+        ]
         out = _objects_to_ns(np, values, desc)
     else:
         raise _ns_format_error(

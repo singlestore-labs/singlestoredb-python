@@ -9,6 +9,7 @@ drop the skip.
 
 """
 import datetime
+import itertools
 import os
 import unittest
 import warnings
@@ -191,23 +192,27 @@ class TestNanosecond(unittest.TestCase):
     @unittest.skipUnless(has_frames, 'numpy, pandas, polars and pyarrow are required')
     def test_dataframes_are_exact(self):
         ids = ', '.join(str(x) for x in FRAME_IDS)
-        for pure_python in (False, True):
-            for results_type in ('numpy', 'pandas', 'polars', 'arrow'):
-                with self.subTest(pure_python=pure_python, results_type=results_type):
-                    with self._connect(
-                        pure_python=pure_python, results_type=results_type,
-                    ) as conn:
-                        with conn.cursor() as cur:
-                            with warnings.catch_warnings(record=True) as record:
-                                warnings.simplefilter('always')
-                                cur.execute(
-                                    f'SELECT dt, ts, t FROM ns WHERE id IN ({ids}) '
-                                    'ORDER BY id',
-                                )
-                                out = cur.fetchall()
-                    for name, expected in FRAMES.items():
-                        assert _frame_column(out, results_type, name) == expected, name
-                    assert _truncation_warnings(record) == []
+        for pure_python, buffered, results_type in itertools.product(
+            (False, True), (True, False), ('numpy', 'pandas', 'polars', 'arrow'),
+        ):
+            with self.subTest(
+                pure_python=pure_python, buffered=buffered, results_type=results_type,
+            ):
+                with self._connect(
+                    pure_python=pure_python, buffered=buffered,
+                    results_type=results_type,
+                ) as conn:
+                    with conn.cursor() as cur:
+                        with warnings.catch_warnings(record=True) as record:
+                            warnings.simplefilter('always')
+                            cur.execute(
+                                f'SELECT dt, ts, t FROM ns WHERE id IN ({ids}) '
+                                'ORDER BY id',
+                            )
+                            out = cur.fetchall()
+                for name, expected in FRAMES.items():
+                    assert _frame_column(out, results_type, name) == expected, name
+                assert _truncation_warnings(record) == []
 
     @unittest.skipUnless(has_frames, 'numpy, pandas, polars and pyarrow are required')
     def test_dataframes_reject_out_of_range(self):
