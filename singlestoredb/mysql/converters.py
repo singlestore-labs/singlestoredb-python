@@ -9,6 +9,9 @@ from typing import Tuple
 from typing import Union
 
 from ..converters import converters as decoders
+from ..converters import datetime64_to_str
+from ..converters import pandas_temporal_encoder
+from ..converters import timedelta64_to_str
 from .err import ProgrammingError
 
 try:
@@ -38,6 +41,12 @@ def escape_item(val: Any, charset: str, mapping: Optional[Encoders] = None) -> s
     if mapping is None:
         mapping = encoders
     encoder = mapping.get(type(val), None)
+
+    # pandas Timestamp, Timedelta and NaT
+    if encoder is None:
+        to_str = pandas_temporal_encoder(val)
+        if to_str is not None:
+            return escape_temporal_str(to_str(val))
 
     # Fallback to default when no encoder found
     if encoder is None:
@@ -182,6 +191,11 @@ def escape_date(obj: datetime.date, mapping: Optional[Encoders] = None) -> str:
     return fmt.format(obj)
 
 
+def escape_temporal_str(obj: Optional[str], mapping: Optional[Encoders] = None) -> str:
+    """Quote a formatted DATETIME or TIME literal; None is NULL (NaT)."""
+    return 'NULL' if obj is None else f"'{obj}'"
+
+
 def escape_struct_time(obj: Tuple[Any, ...], mapping: Optional[Encoders] = None) -> str:
     return escape_datetime(datetime.datetime(*obj[:6]))
 
@@ -246,6 +260,17 @@ if has_numpy:
     encoders[np.int16] = escape_int
     encoders[np.int32] = escape_int
     encoders[np.int64] = escape_int
+
+    def escape_datetime64(value: Any, mapping: Optional[Encoders] = None) -> str:
+        """Convert numpy datetime64 values, keeping nanoseconds."""
+        return escape_temporal_str(datetime64_to_str(value))
+
+    def escape_timedelta64(value: Any, mapping: Optional[Encoders] = None) -> str:
+        """Convert numpy timedelta64 values, keeping nanoseconds."""
+        return escape_temporal_str(timedelta64_to_str(value))
+
+    encoders[np.datetime64] = escape_datetime64
+    encoders[np.timedelta64] = escape_timedelta64
 
 if has_shapely:
 

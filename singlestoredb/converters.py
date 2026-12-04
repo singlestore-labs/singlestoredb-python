@@ -3,6 +3,8 @@
 import datetime
 import re
 import struct
+import sys
+import warnings
 from base64 import b64decode
 from decimal import Decimal
 from json import loads as json_loads
@@ -12,6 +14,7 @@ from typing import Dict
 from typing import List
 from typing import Optional
 from typing import Set
+from typing import Tuple
 from typing import Union
 
 try:
@@ -64,9 +67,11 @@ ZERO_DATETIMES = set([
     '0000-00-00 00:00:00',
     '0000-00-00 00:00:00.000',
     '0000-00-00 00:00:00.000000',
+    '0000-00-00 00:00:00.000000000',
     '0000-00-00T00:00:00',
     '0000-00-00T00:00:00.000',
     '0000-00-00T00:00:00.000000',
+    '0000-00-00T00:00:00.000000000',
 ])
 ZERO_DATES = set([
     '0000-00-00',
@@ -446,6 +451,250 @@ def datetime_or_none(x: Optional[str]) -> Optional[Union[datetime.datetime, str]
     if x is None:
         return None
     return datetime_fromisoformat(x)
+
+
+def _split_nanoseconds(obj: str) -> Optional[Tuple[str, bool]]:
+    """
+    Drop the fraction digits after the sixth from a temporal value.
+
+    Returns the value truncated to microseconds, and whether any of the
+    dropped digits were nonzero, or None if they are not all digits.
+
+    """
+    i = obj.rfind('.')
+    if i < 0 or len(obj) - i <= 7:
+        return obj, False
+    rest = obj[i + 7:]
+    if not rest.isdigit():
+        return None
+    return obj[:i + 7], rest.strip('0') != ''
+
+
+def datetime_ns_or_none(
+    x: Optional[Union[str, bytes, bytearray]],
+) -> Tuple[Optional[Union[datetime.datetime, str]], bool]:
+    """
+    Convert a DATETIME(9) or TIMESTAMP(9) value to a datetime.
+
+    Parameters
+    ----------
+    x : str or bytes, optional
+        Arbitrary value
+
+    Returns
+    -------
+    (datetime.datetime or str or None, bool)
+        The value truncated to microseconds, and whether nonzero digits were
+        dropped. Invalid values are returned unchanged, as str.
+
+    """
+    if x is None:
+        return None, False
+    if isinstance(x, (bytes, bytearray)):
+        x = x.decode('ascii')
+    split = _split_nanoseconds(x)
+    if split is None:
+        return x, False
+    out = datetime_fromisoformat(split[0])
+    if isinstance(out, str):
+        return x, False
+    return out, split[1] and out is not None
+
+
+def timedelta_ns_or_none(
+    x: Optional[Union[str, bytes, bytearray]],
+) -> Tuple[Optional[Union[datetime.timedelta, str]], bool]:
+    """
+    Convert a TIME(9) value to a timedelta.
+
+    Parameters
+    ----------
+    x : str or bytes, optional
+        Arbitrary value
+
+    Returns
+    -------
+    (datetime.timedelta or str or None, bool)
+        The value truncated to microseconds, and whether nonzero digits were
+        dropped. Invalid values are returned unchanged, as str.
+
+    """
+    if x is None:
+        return None, False
+    if isinstance(x, (bytes, bytearray)):
+        x = x.decode('ascii')
+    split = _split_nanoseconds(x)
+    if split is None:
+        return x, False
+    out = timedelta_fromisoformat(split[0])
+    if isinstance(out, str):
+        return x, False
+    return out, split[1]
+
+
+# Decoders for temporal columns with a scale above 6
+ns_decoders: Dict[int, Callable[..., Tuple[Any, bool]]] = {
+    7: datetime_ns_or_none,
+    11: timedelta_ns_or_none,
+    12: datetime_ns_or_none,
+}
+
+
+def ns_truncating(
+    decoder: Callable[..., Tuple[Any, bool]],
+    name: str,
+    truncated: List[str],
+) -> Callable[[Any], Any]:
+    """
+    Wrap an ``ns_decoders`` function as a one-argument converter.
+
+    The first time a value loses nonzero digits, ``name`` is appended to
+    ``truncated``. The result set warns from that after reading its rows
+    (see :func:`warn_ns_truncated`).
+
+    """
+    def convert(x: Any) -> Any:
+        out, lost = decoder(x)
+        if lost and not truncated:
+            truncated.append(name)
+        return out
+    return convert
+
+
+def cast_as_char(name: str) -> str:
+    """Return ``CAST(`name` AS CHAR)``, for messages that suggest it."""
+    quoted = name.replace('`', '``')
+    return f'CAST(`{quoted}` AS CHAR)'
+
+
+def warn_ns_truncated(name: str) -> None:
+    """Emit a NanosecondTruncationWarning for column ``name``."""
+    from .warnings import NanosecondTruncationWarning
+
+    # Point at the first caller outside the package, so the default filter
+    # shows it once per call site in user code.
+    package = __name__.split('.')[0] + '.'
+    stacklevel = 1
+    frame = sys._getframe()
+    while frame is not None and \
+            frame.f_globals.get('__name__', '').startswith(package):
+        frame = frame.f_back  # type: ignore
+        stacklevel += 1
+
+    warnings.warn(
+        f"column '{name}' has values with nonzero digits below a microsecond, "
+        'which were truncated to fit datetime.datetime / datetime.timedelta; '
+        'use a DataFrame results type (numpy, pandas, polars or arrow) or '
+        f'{cast_as_char(name)} to get the exact values',
+        NanosecondTruncationWarning,
+        stacklevel=stacklevel,
+    )
+
+
+#
+# Parameter values that can carry nanoseconds: numpy and pandas temporal
+# types. These are formatted as DATETIME and TIME literals, with 9 fraction
+# digits only when the value has digits below a microsecond.
+#
+
+_EPOCH = datetime.datetime(1970, 1, 1)
+
+_NS_PER_UNIT = {
+    'W': 7 * 86400 * 10**9,
+    'D': 86400 * 10**9,
+    'h': 3600 * 10**9,
+    'm': 60 * 10**9,
+    's': 10**9,
+    'ms': 10**6,
+    'us': 10**3,
+    'ns': 1,
+}
+
+
+def _ns_fraction(ns: int) -> str:
+    """Format nanoseconds within a second as a fraction."""
+    if ns % 1000:
+        return f'.{ns:09d}'
+    if ns:
+        return f'.{ns // 1000:06d}'
+    return ''
+
+
+def _ns_datetime_str(obj: datetime.datetime, ns: int) -> str:
+    """Format a datetime's wall-clock seconds, plus ``ns`` nanoseconds."""
+    return f'{obj.year:04}-{obj.month:02}-{obj.day:02} ' \
+        f'{obj.hour:02}:{obj.minute:02}:{obj.second:02}{_ns_fraction(ns)}'
+
+
+def _ns_timedelta_str(ns: int) -> str:
+    """Format a duration in nanoseconds as [-]HH:MM:SS[.fraction]."""
+    sign = '-' if ns < 0 else ''
+    secs, ns = divmod(abs(ns), 10**9)
+    return f'{sign}{secs // 3600:02d}:{secs // 60 % 60:02d}:{secs % 60:02d}' \
+        f'{_ns_fraction(ns)}'
+
+
+def _numpy_ns(obj: Any) -> int:
+    """Return a numpy datetime64 or timedelta64 as integer nanoseconds."""
+    np = get_numpy()
+    unit, count = np.datetime_data(obj.dtype)  # type: ignore
+    if unit in ('Y', 'M') and isinstance(obj, np.datetime64):  # type: ignore
+        obj = obj.astype('datetime64[D]')
+        unit, count = 'D', 1
+    if unit not in _NS_PER_UNIT:
+        raise ValueError(f'unsupported numpy time unit: {obj.dtype}')
+    return int(obj.astype('int64')) * count * _NS_PER_UNIT[unit]
+
+
+def datetime64_to_str(obj: Any) -> Optional[str]:
+    """Format a numpy datetime64 as a DATETIME literal; None for NaT."""
+    np = get_numpy()
+    if np.isnat(obj):  # type: ignore
+        return None
+    secs, ns = divmod(_numpy_ns(obj), 10**9)
+    return _ns_datetime_str(_EPOCH + datetime.timedelta(seconds=secs), ns)
+
+
+def timedelta64_to_str(obj: Any) -> Optional[str]:
+    """Format a numpy timedelta64 as a TIME literal; None for NaT."""
+    np = get_numpy()
+    if np.isnat(obj):  # type: ignore
+        return None
+    return _ns_timedelta_str(_numpy_ns(obj))
+
+
+def timestamp_to_str(obj: Any) -> str:
+    """Format a pandas Timestamp's wall-clock time as a DATETIME literal."""
+    return _ns_datetime_str(obj, obj.microsecond * 1000 + obj.nanosecond)
+
+
+def pd_timedelta_to_str(obj: Any) -> str:
+    """Format a pandas Timedelta as a TIME literal."""
+    return _ns_timedelta_str(
+        ((obj.days * 86400 + obj.seconds) * 10**6 + obj.microseconds) * 1000 +
+        obj.nanoseconds,
+    )
+
+
+def pandas_temporal_encoder(obj: Any) -> Optional[Callable[[Any], Optional[str]]]:
+    """
+    Return the formatter for a pandas Timestamp, Timedelta or NaT.
+
+    The parameter encoders look types up exactly, and importing pandas just to
+    register these would slow down ``import singlestoredb``. If ``obj`` is one
+    of them, pandas is loaded already.
+
+    """
+    pd = sys.modules.get('pandas')
+    if pd is None:
+        return None
+    if obj is pd.NaT:
+        return lambda x: None
+    if type(obj) is pd.Timestamp:
+        return timestamp_to_str
+    if type(obj) is pd.Timedelta:
+        return pd_timedelta_to_str
+    return None
 
 
 def none(x: Any) -> None:

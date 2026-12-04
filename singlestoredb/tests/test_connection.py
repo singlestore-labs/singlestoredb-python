@@ -1770,6 +1770,56 @@ class TestConnection(unittest.TestCase):
         conn.close()
 
     @unittest.skipUnless(has_polars, 'polars is not installed')
+    def test_datetime_fsp_polars(self):
+        # No unsigned columns, so unlike the alltypes tests this one also
+        # runs over the Data API.
+        import polars as pl
+
+        tbl = f'dt_fsp_{uuid.uuid4().hex[:8]}'
+        self.cur.execute(
+            f'create table {tbl} (id int, dt datetime, dt6 datetime(6), '
+            'ts timestamp null, ts6 timestamp(6) null)',
+        )
+        try:
+            self.cur.execute(
+                f'insert into {tbl} values '
+                "(1, '2026-01-02 03:04:05', '2026-01-02 03:04:05.123456', "
+                "'2026-01-02 03:04:05', '2026-01-02 03:04:05.123456'), "
+                "(2, '2026-01-02 03:04:05', '2026-01-02 03:04:05', "
+                "'2026-01-02 03:04:05', '2026-01-02 03:04:05')",
+            )
+
+            self.cur.execute(f'select dt, dt6, ts, ts6 from {tbl} order by id')
+            assert [x.scale for x in self.cur.description] == [0, 6, 0, 6], \
+                self.cur.description
+
+            conn = s2.connect(database=type(self).dbname, results_type='polars')
+            try:
+                cur = conn.cursor()
+                cur.execute(f'select dt, dt6, ts, ts6 from {tbl} order by id')
+                assert [x.scale for x in cur.description] == [0, 6, 0, 6], \
+                    cur.description
+                out = cur.fetchall()
+            finally:
+                conn.close()
+
+            assert out.schema == pl.Schema({
+                'dt': pl.Datetime('us'),
+                'dt6': pl.Datetime('us'),
+                'ts': pl.Datetime('us'),
+                'ts6': pl.Datetime('us'),
+            }), out.schema
+
+            plain = datetime.datetime(2026, 1, 2, 3, 4, 5)
+            frac = datetime.datetime(2026, 1, 2, 3, 4, 5, 123456)
+            assert out.rows() == [
+                (plain, frac, plain, frac),
+                (plain, plain, plain, plain),
+            ], out.rows()
+        finally:
+            self.cur.execute(f'drop table {tbl}')
+
+    @unittest.skipUnless(has_polars, 'polars is not installed')
     def test_alltypes_nulls_polars(self):
         conn = s2.connect(database=type(self).dbname, results_type='polars')
         cur = conn.cursor()
