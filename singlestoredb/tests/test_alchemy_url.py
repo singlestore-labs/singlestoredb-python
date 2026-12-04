@@ -2,12 +2,14 @@
 # type: ignore
 """URLs built by singlestoredb.alchemy.create_engine."""
 import unittest
+from unittest import mock
 
 from singlestoredb.config import option_context
 
 try:
     from singlestoredb.alchemy import create_engine
     from singlestoredb.alchemy import has_sqlalchemy
+    from sqlalchemy.engine import make_url
 except ImportError:
     has_sqlalchemy = False
 
@@ -20,7 +22,11 @@ class TestAlchemyURL(unittest.TestCase):
     def engine_url(self, **kwargs):
         params = dict(host='example.com', port=3306, database='db')
         params.update(kwargs)
-        return create_engine(**params).url
+        # A real engine runs the dialect's create_connect_args, which mis-parses
+        # '/' until sqlalchemy-singlestoredb#25 is released, so test the URL only.
+        with mock.patch('singlestoredb.alchemy.sqlalchemy.create_engine') as engine:
+            create_engine(**params)
+        return make_url(engine.call_args.args[0])
 
     def test_password_round_trips(self):
         for password in CREDENTIALS:
