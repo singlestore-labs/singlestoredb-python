@@ -5,6 +5,11 @@ This document outlines features and improvements from each release.
 .. note:: All releases before v1.0.0 are considered pre-release and
    are for non-production testing and evaluation, and may include
    changes to the API.
+v1.20.2 - December 4, 2026
+--------------------------
+* Fix vector converters when numpy is not installed (#176)
+* Escape / in the user and password of alchemy.create_engine URLs (#178)
+* Keep a literal + in connection URL credentials (#177)
 v1.20.1 - December 1, 2026
 --------------------------
 * Send whole seconds from from_datetime and reject dates (#173)
