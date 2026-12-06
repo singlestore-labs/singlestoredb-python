@@ -79,6 +79,21 @@ class TestHTTPCursorPosition(unittest.TestCase):
                     cur.execute(sql)
                 assert seen == [(0,), (1,), (2,)]
 
+    def test_rows_fetched_in_the_loop_are_not_repeated(self):
+        for then in ['UPDATE t SET seen = 1', 'SELECT id FROM t', 'nextset']:
+            with self.subTest(then=then):
+                cur = self._cursor(_result(0, 1, 2, 3), _result(7))
+                seen = []
+                for row in itertools.islice(cur, 10):
+                    seen.append(row)
+                    if row == (0,):
+                        assert cur.fetchone() == (1,)
+                        if then == 'nextset':
+                            cur.nextset()
+                        else:
+                            cur.execute(then)
+                assert seen == [(0,), (2,), (3,)]
+
     def test_next_result_set_starts_at_first_row(self):
         cur = self._cursor(_result(0, 1), _result(2, 3))
         assert list(cur) == [(0,), (1,)]
