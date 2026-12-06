@@ -947,9 +947,20 @@ class Cursor(connection.Cursor):
 
     def __iter__(self) -> Iterable[Tuple[Any, ...]]:
         """Return result iterator."""
-        while self._has_row:
-            row = self._rows[self._row_idx]
-            self._row_idx += 1
+        results, result_idx, rows = self._results, self._result_idx, self._rows
+        pos = self._row_idx
+        while True:
+            # The position is shared with the fetch methods, but a loop that
+            # runs another statement on this cursor still finishes its rows
+            current = self._results is results and self._result_idx == result_idx
+            if current:
+                pos = self._row_idx
+            if not 0 <= pos < len(rows):
+                return
+            row = rows[pos]
+            pos += 1
+            if current:
+                self._row_idx = pos
             yield row
 
     def __enter__(self) -> 'Cursor':

@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 # type: ignore
 """Cursor position handling in the HTTP (Data API) driver."""
+import itertools
 import json
 import unittest
 from unittest import mock
@@ -22,7 +23,7 @@ class TestHTTPCursorPosition(unittest.TestCase):
     def _cursor(self, *results):
         response = mock.Mock(
             status_code=200,
-            text=json.dumps({'results': list(results)}),
+            text=json.dumps({'results': list(results), 'rowsAffected': 1}),
         )
         patcher = mock.patch.object(requests.Session, 'post', return_value=response)
         patcher.start()
@@ -66,6 +67,17 @@ class TestHTTPCursorPosition(unittest.TestCase):
         assert cur.fetchone() == (2,)
         assert list(cur) == [(3,), (4,)]
         self.assert_exhausted(cur)
+
+    def test_loop_finishes_its_rows_if_the_cursor_is_reused(self):
+        for sql in ['UPDATE t SET seen = 1', 'SELECT id FROM t']:
+            with self.subTest(sql=sql):
+                cur = self._cursor(_result(0, 1, 2))
+                seen = []
+                # islice so that a loop which never ends fails instead of hanging
+                for row in itertools.islice(cur, 10):
+                    seen.append(row)
+                    cur.execute(sql)
+                assert seen == [(0,), (1,), (2,)]
 
     def test_next_result_set_starts_at_first_row(self):
         cur = self._cursor(_result(0, 1), _result(2, 3))
