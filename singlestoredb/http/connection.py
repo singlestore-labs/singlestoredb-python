@@ -851,7 +851,7 @@ class Cursor(connection.Cursor):
                 return {}
             return tuple()
         out = list(self._rows[self._row_idx:])
-        self._row_idx = len(out)
+        self._row_idx += len(out)
         return format_results(
             self._results_type, self.description or [],
             out, schema=self._schema,
@@ -947,7 +947,10 @@ class Cursor(connection.Cursor):
 
     def __iter__(self) -> Iterable[Tuple[Any, ...]]:
         """Return result iterator."""
-        return iter(self._rows[self._row_idx:])
+        while self._has_row:
+            row = self._rows[self._row_idx]
+            self._row_idx += 1
+            yield row
 
     def __enter__(self) -> 'Cursor':
         """Enter a context."""
