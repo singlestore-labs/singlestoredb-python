@@ -20,14 +20,17 @@ def _result(*ids):
 
 class TestHTTPCursorPosition(unittest.TestCase):
 
-    def _cursor(self, *results):
-        response = mock.Mock(
+    def _respond(self, *results):
+        self._post.return_value = mock.Mock(
             status_code=200,
             text=json.dumps({'results': list(results), 'rowsAffected': 1}),
         )
-        patcher = mock.patch.object(requests.Session, 'post', return_value=response)
-        patcher.start()
+
+    def _cursor(self, *results):
+        patcher = mock.patch.object(requests.Session, 'post')
+        self._post = patcher.start()
         self.addCleanup(patcher.stop)
+        self._respond(*results)
         conn = s2.connect('http://user:pw@localhost:9000', results_type='tuples')
         cur = conn.cursor()
         cur.execute('SELECT id FROM t')
@@ -68,31 +71,39 @@ class TestHTTPCursorPosition(unittest.TestCase):
         assert list(cur) == [(3,), (4,)]
         self.assert_exhausted(cur)
 
-    def test_loop_finishes_its_rows_if_the_cursor_is_reused(self):
-        for sql in ['UPDATE t SET seen = 1', 'SELECT id FROM t']:
-            with self.subTest(sql=sql):
-                cur = self._cursor(_result(0, 1, 2))
+    def test_loop_reads_the_result_of_a_statement_run_inside_it(self):
+        # Like PyMySQL and the MySQL protocol cursor, a loop reads the
+        # cursor's current result: a statement without rows ends it, and a
+        # query switches it to the new rows.
+        for case in ['update', 'select', 'fetchone then select']:
+            with self.subTest(case=case):
+                cur = self._cursor(_result(0, 1, 2, 3))
+                self._respond(_result(10, 11, 12))
                 seen = []
                 # islice so that a loop which never ends fails instead of hanging
                 for row in itertools.islice(cur, 10):
                     seen.append(row)
-                    cur.execute(sql)
-                assert seen == [(0,), (1,), (2,)]
+                    if row != (0,):
+                        continue
+                    if case == 'update':
+                        cur.execute('UPDATE t SET seen = 1')
+                    else:
+                        if case == 'fetchone then select':
+                            assert cur.fetchone() == (1,)
+                        cur.execute('SELECT id FROM t')
+                if case == 'update':
+                    assert seen == [(0,)]
+                else:
+                    assert seen == [(0,), (10,), (11,), (12,)]
 
-    def test_rows_fetched_in_the_loop_are_not_repeated(self):
-        for then in ['UPDATE t SET seen = 1', 'SELECT id FROM t', 'nextset']:
-            with self.subTest(then=then):
-                cur = self._cursor(_result(0, 1, 2, 3), _result(7))
-                seen = []
-                for row in itertools.islice(cur, 10):
-                    seen.append(row)
-                    if row == (0,):
-                        assert cur.fetchone() == (1,)
-                        if then == 'nextset':
-                            cur.nextset()
-                        else:
-                            cur.execute(then)
-                assert seen == [(0,), (2,), (3,)]
+    def test_loop_moves_to_the_next_result_set(self):
+        cur = self._cursor(_result(0, 1, 2), _result(7, 8))
+        seen = []
+        for row in itertools.islice(cur, 10):
+            seen.append(row)
+            if row == (0,):
+                assert cur.nextset()
+        assert seen == [(0,), (7,), (8,)]
 
     def test_next_result_set_starts_at_first_row(self):
         cur = self._cursor(_result(0, 1), _result(2, 3))

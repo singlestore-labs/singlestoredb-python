@@ -342,7 +342,7 @@ class Cursor(connection.Cursor):
         self._results: List[List[Tuple[Any, ...]]] = [[]]
         self._results_type: str = self._connection._results_type \
             if self._connection is not None else 'tuples'
-        self._position: List[int] = [-1]
+        self._row_idx: int = -1
         self._result_idx: int = -1
         self._descriptions: List[List[Description]] = []
         self._schemas: List[Dict[str, Any]] = []
@@ -351,18 +351,6 @@ class Cursor(connection.Cursor):
         self.lastrowid: Optional[int] = None
         self._pymy_results: List[PyMyResult] = []
         self._expect_results: bool = False
-
-    @property
-    def _row_idx(self) -> int:
-        """Return the position in the current result set."""
-        # The position lives in a list that execute() and nextset() replace
-        # rather than reset, so a loop over the cursor that runs another
-        # statement keeps reading its own rows from where they were left
-        return self._position[0]
-
-    @_row_idx.setter
-    def _row_idx(self, value: int) -> None:
-        self._position[0] = value
 
     @property
     def _result(self) -> Optional[PyMyResult]:
@@ -542,7 +530,7 @@ class Cursor(connection.Cursor):
         self._schemas = []
         self._results = []
         self._pymy_results = []
-        self._position = [-1]
+        self._row_idx = -1
         self._result_idx = -1
         self.rowcount = 0
         self._expect_results = False
@@ -879,7 +867,7 @@ class Cursor(connection.Cursor):
             return None
 
         self._result_idx += 1
-        self._position = [0]
+        self._row_idx = 0
 
         if self._result_idx >= len(self._results):
             self._result_idx = -1
@@ -959,10 +947,9 @@ class Cursor(connection.Cursor):
 
     def __iter__(self) -> Iterable[Tuple[Any, ...]]:
         """Return result iterator."""
-        rows, position = self._rows, self._position
-        while 0 <= position[0] < len(rows):
-            row = rows[position[0]]
-            position[0] += 1
+        while self._has_row:
+            row = self._rows[self._row_idx]
+            self._row_idx += 1
             yield row
 
     def __enter__(self) -> 'Cursor':
