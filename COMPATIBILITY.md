@@ -10,6 +10,7 @@ Tested Python versions come from the smoke-test CI workflow at each release tag.
 
 | Driver Version | Release date | Engine versions in support | Tested Python versions |
 | -------------- | ------------ | -------------------------- | ---------------------- |
+| 1.20.3         | 2026-12-08   | 9.0, 9.1 RC, 10            | 3.9–3.15               |
 | 1.20.2         | 2026-12-04   | 9.0, 9.1 RC, 10            | 3.9–3.15               |
 | 1.20.1         | 2026-12-01   | 9.0, 9.1 RC, 10            | 3.9–3.15               |
 | 1.20.0         | 2026-11-19   | 9.0, 9.1 RC, 10            | 3.9–3.15               |

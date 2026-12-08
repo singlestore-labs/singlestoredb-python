@@ -8,6 +8,10 @@ This document outlines features and improvements from each release.
    are for non-production testing and evaluation, and may include
    changes to the API.
 
+v1.20.3 - December 8, 2026
+--------------------------
+* Fix the HTTP cursor returning rows twice after fetchall() or iteration (#180)
+
 v1.20.2 - December 4, 2026
 --------------------------
 * Fix vector converters when numpy is not installed (#176)
