@@ -915,14 +915,17 @@ class Cursor(connection.Cursor):
         if self._connection is None:
             raise ProgrammingError(errno=2048, msg='Connection is closed')
         if mode == 'relative':
-            self._row_idx += value
+            target = self._row_idx + value
         elif mode == 'absolute':
-            self._row_idx = value
+            target = value
         else:
             raise ValueError(
                 f'{mode} is not a valid mode, '
                 'expecting "relative" or "absolute"',
             )
+        if self._result_idx < 0 or not 0 <= target < len(self._results[self._result_idx]):
+            raise IndexError('out of range')
+        self._row_idx = target
 
     def next(self) -> Optional[Result]:
         """
