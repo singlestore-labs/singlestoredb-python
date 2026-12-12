@@ -42,6 +42,29 @@ class TestHTTPCursorPosition(unittest.TestCase):
         assert list(cur.fetchall()) == []
         assert list(cur) == []
 
+    def test_scroll_out_of_range_preserves_position(self):
+        cur = self._cursor(_result(10, 20, 30))
+        assert cur.fetchone() == (10,)
+        for value, mode in [
+            (-2, 'relative'), (2, 'relative'), (-1, 'absolute'), (3, 'absolute'),
+        ]:
+            with self.subTest(value=value, mode=mode):
+                with self.assertRaises(IndexError):
+                    cur.scroll(value, mode)
+                assert cur.rownumber == 1
+        assert cur.fetchone() == (20,)
+
+    def test_scroll_after_exhaustion(self):
+        cur = self._cursor(_result(10, 20), _result())
+        assert cur.fetchall() == [(10,), (20,)]
+        cur.scroll(-1)
+        assert cur.fetchone() == (20,)
+        cur.scroll(0, mode='absolute')
+        assert cur.fetchone() == (10,)
+        assert cur.nextset()
+        with self.assertRaises(IndexError):
+            cur.scroll(0, mode='absolute')
+
     def test_fetchall_after_fetchone(self):
         cur = self._cursor(_result(0, 1, 2, 3, 4))
         assert cur.fetchone() == (0,)
