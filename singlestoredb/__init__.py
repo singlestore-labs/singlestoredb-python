@@ -13,7 +13,7 @@ Examples
 
 """
 
-__version__ = '1.20.3'
+__version__ = '1.20.4'
 
 from typing import Any
 
