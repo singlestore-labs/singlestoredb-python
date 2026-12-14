@@ -8,6 +8,10 @@ This document outlines features and improvements from each release.
    are for non-production testing and evaluation, and may include
    changes to the API.
 
+v1.20.4 - December 14, 2026
+---------------------------
+* Raise IndexError for out-of-range HTTP cursor scrolls (#182)
+
 v1.20.3 - December 8, 2026
 --------------------------
 * Fix the HTTP cursor returning rows twice after fetchall() or iteration (#180)
