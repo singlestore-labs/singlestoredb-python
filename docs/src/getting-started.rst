@@ -208,3 +208,55 @@ Dictionaries
            cur.execute('show variables like "auto%"')
            for row in cur.fetchall():
                print(row)
+
+
+Nanosecond Dates and Times
+..........................
+
+``DATETIME(9)``, ``TIMESTAMP(9)`` and ``TIME(9)`` columns hold nanoseconds. This
+support is in preparation for server releases that add these types.
+
+Python's :class:`datetime.datetime` and :class:`datetime.timedelta` only hold
+microseconds, so the tuple, named tuple and dictionary result types truncate these
+values to microseconds. When a value loses digits that are not zero, a
+:class:`singlestoredb.warnings.NanosecondTruncationWarning` is emitted, at most once
+per result set. It names the column. Values ending in ``000`` lose nothing and do not
+warn. To read the exact value in these result types, use ``CAST(col AS CHAR)``. To
+silence the warning:
+
+.. code-block:: python
+
+   import warnings
+   from singlestoredb.warnings import NanosecondTruncationWarning
+
+   warnings.simplefilter('ignore', NanosecondTruncationWarning)
+
+The ``numpy``, ``pandas``, ``polars`` and ``arrow`` result types keep nanoseconds:
+
+=====================  ==========================  ====================
+Result type            DATETIME(9), TIMESTAMP(9)   TIME(9)
+=====================  ==========================  ====================
+``numpy``, ``pandas``  ``datetime64[ns]``          ``timedelta64[ns]``
+``polars``             ``Datetime('ns')``          ``Duration('ns')``
+``arrow``              ``timestamp('ns')``         ``duration('ns')``
+=====================  ==========================  ====================
+
+These types store 64-bit nanoseconds since 1970, so they cover only
+1677-09-21 00:12:43.145224193 to 2262-04-11 23:47:16.854775807, while ``DATETIME``
+covers the years 1000 to 9999. A ``DATETIME(9)`` or ``TIMESTAMP(9)`` value outside
+that range raises a :exc:`singlestoredb.DataError` that names the column. Use one of
+the other result types for those columns. Every ``TIME(9)`` value fits. ``NULL``
+and zero datetimes become null (``NaT``). Columns with a precision of 0 or 6 keep
+their microsecond types.
+
+To send nanoseconds in query parameters, use numpy (``numpy.datetime64``,
+``numpy.timedelta64``) or pandas (``pandas.Timestamp``, ``pandas.Timedelta``) values,
+since Python's own date and time types can't hold them. They are sent with nine fraction
+digits when they have digits below a microsecond, and otherwise in the same format as
+:class:`datetime.datetime` and :class:`datetime.timedelta`. ``NaT`` is sent as
+``NULL``. As with :class:`datetime.datetime`, a timezone-aware ``pandas.Timestamp``
+is sent as its wall-clock time.
+
+.. note:: The Data API currently reports ``TIME(9)`` columns as ``TIME``, without
+   the precision. Over the Data API, a ``TIME`` column is treated as ``TIME(9)``
+   when any of its values in the result has nine fraction digits.

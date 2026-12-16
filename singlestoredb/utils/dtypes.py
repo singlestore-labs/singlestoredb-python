@@ -104,6 +104,19 @@ def get_numpy_type_map() -> Dict[int, Any]:
 
 
 @lru_cache(maxsize=None)
+def get_numpy_ns_type_map() -> Dict[int, Any]:
+    """Return numpy types for temporal columns with a scale above 6."""
+    np = get_numpy()
+    if np is None:
+        return {}
+    return {
+        7: np.dtype('datetime64[ns]'),  # Timestamp
+        11: np.dtype('timedelta64[ns]'),  # Time
+        12: np.dtype('datetime64[ns]'),  # Datetime
+    }
+
+
+@lru_cache(maxsize=None)
 def get_pyarrow_type_map() -> Dict[int, Any]:
     """Return pyarrow type map, or empty dict if pyarrow is not installed."""
     pa = get_pyarrow()
@@ -154,6 +167,19 @@ def get_pyarrow_type_map() -> Dict[int, Any]:
 
 
 @lru_cache(maxsize=None)
+def get_pyarrow_ns_type_map() -> Dict[int, Any]:
+    """Return pyarrow types for temporal columns with a scale above 6."""
+    pa = get_pyarrow()
+    if pa is None:
+        return {}
+    return {
+        7: pa.timestamp('ns'),  # Timestamp
+        11: pa.duration('ns'),  # Time
+        12: pa.timestamp('ns'),  # Datetime
+    }
+
+
+@lru_cache(maxsize=None)
 def get_polars_type_map() -> Dict[int, Any]:
     """Return polars type map, or empty dict if polars is not installed."""
     pl = get_polars()
@@ -200,4 +226,17 @@ def get_polars_type_map() -> Dict[int, Any]:
         254: pl.Utf8,  # String
         -254: pl.Binary,  # Binary
         255: pl.Utf8,  # Geometry
+    }
+
+
+@lru_cache(maxsize=None)
+def get_polars_ns_type_map() -> Dict[int, Any]:
+    """Return polars types for temporal columns with a scale above 6."""
+    pl = get_polars()
+    if pl is None:
+        return {}
+    return {
+        7: pl.Datetime('ns'),  # Timestamp
+        11: pl.Duration('ns'),  # Time
+        12: pl.Datetime('ns'),  # Datetime
     }

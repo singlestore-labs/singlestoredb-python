@@ -74,6 +74,10 @@ from .. import fusion
 from .. import connection
 from ..connection import Connection as BaseConnection
 from ..utils.debug import log_query
+from ..utils.results import DATAFRAME_RESULTS_TYPES
+from ..converters import ns_decoders
+from ..converters import ns_truncating
+from ..converters import warn_ns_truncated
 
 try:
     import ssl
@@ -933,14 +937,16 @@ class Connection(BaseConnection):
             self._local_infile_stream = None
         return self._affected_rows
 
-    def next_result(self, unbuffered=False):
+    def next_result(self, unbuffered=False, warn_ns=True):
         """
         Retrieve the next result set.
 
         Internal use only.
 
         """
-        self._affected_rows = self._read_query_result(unbuffered=unbuffered)
+        self._affected_rows = self._read_query_result(
+            unbuffered=unbuffered, warn_ns=warn_ns,
+        )
         return self._affected_rows
 
     def affected_rows(self):
@@ -1305,7 +1311,7 @@ class Connection(BaseConnection):
                 CR.CR_SERVER_GONE_ERROR, f'MySQL server has gone away ({e!r})',
             )
 
-    def _read_query_result(self, unbuffered=False):
+    def _read_query_result(self, unbuffered=False, warn_ns=True):
         self._result = None
         if unbuffered:
             result = self.resultclass(self, unbuffered=unbuffered)
@@ -1315,6 +1321,10 @@ class Connection(BaseConnection):
         self._result = result
         if result.server_status is not None:
             self.server_status = result.server_status
+        # Warn last: if the warning is an error, the result must already be
+        # stored so the next command can drain any result sets after it
+        if warn_ns and not unbuffered:
+            result._warn_ns_truncated()
         return result.affected_rows
 
     def insert_id(self):
@@ -1344,8 +1354,9 @@ class Connection(BaseConnection):
             if self._result.unbuffered_active:
                 warnings.warn('Previous unbuffered result was left incomplete')
                 self._result._finish_unbuffered_query()
+            # Nobody sees these results, so don't warn about them
             while self._result.has_next:
-                self.next_result()
+                self.next_result(warn_ns=False)
             self._result = None
 
         if isinstance(sql, str):
@@ -1708,6 +1719,9 @@ class MySQLResult:
         self.converters = []
         self.fields = []
         self.encoding_errors = self.connection.encoding_errors
+        # Name of the first column that lost nanosecond digits, if any
+        self._ns_truncated = []
+        self._ns_warned = False
         if unbuffered:
             try:
                 self.init_unbuffered_query()
@@ -1829,6 +1843,7 @@ class MySQLResult:
         row = self._read_row_from_packet(packet)
         self.affected_rows = 1
         self.rows = (row,)  # rows should tuple of row for MySQL-python compatibility.
+        self._warn_ns_truncated()
         return row
 
     def _finish_unbuffered_query(self):
@@ -1866,6 +1881,19 @@ class MySQLResult:
 
         self.affected_rows = len(rows)
         self.rows = tuple(rows)
+
+    def _warn_ns_truncated(self):
+        """Warn, once per result set, if nanosecond digits were dropped."""
+        if self._ns_truncated and not self._ns_warned:
+            self._ns_warned = True
+            warn_ns_truncated(self._ns_truncated[0])
+
+    def _ns_converter(self, field_type, name):
+        """Return the converter for a temporal column with a scale above 6."""
+        # DataFrame results parse the strings to nanoseconds themselves
+        if self.connection.results_type in DATAFRAME_RESULTS_TYPES:
+            return None
+        return ns_truncating(ns_decoders[field_type], name, self._ns_truncated)
 
     def _read_row_from_packet(self, packet):
         row = []
@@ -1929,6 +1957,9 @@ class MySQLResult:
             converter = self.connection.decoders.get(field_type)
             if converter is converters.through:
                 converter = None
+            elif field.scale > 6 and field_type in ns_decoders and \
+                    converter is converters.decoders.get(field_type):
+                converter = self._ns_converter(field_type, field.name)
             if DEBUG:
                 print(f'DEBUG: field={field}, converter={converter}')
             self.converters.append((encoding, converter))
@@ -1953,11 +1984,21 @@ class MySQLResultSV(MySQLResult):
             ).items() if v is not UNSET
         }
 
+    def _ns_converter(self, field_type, name):
+        """Return the converter for a temporal column with a scale above 6."""
+        if self.connection.results_type in DATAFRAME_RESULTS_TYPES:
+            return None
+        # The extension truncates these itself and records lost digits in
+        # self._ns_truncated, so keep the default to select its parser.
+        return converters.decoders[field_type]
+
     def _read_rowdata_packet(self, *args, **kwargs):
         return _singlestoredb_accel.read_rowdata_packet(self, False, *args, **kwargs)
 
     def _read_rowdata_packet_unbuffered(self, *args, **kwargs):
-        return _singlestoredb_accel.read_rowdata_packet(self, True, *args, **kwargs)
+        out = _singlestoredb_accel.read_rowdata_packet(self, True, *args, **kwargs)
+        self._warn_ns_truncated()
+        return out
 
 
 class LoadLocalFile:

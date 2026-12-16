@@ -728,7 +728,9 @@ class SSCursor(Cursor):
         generator version of this method.
 
         """
-        return list(self.fetchall_unbuffered())
+        # Not self.fetchall_unbuffered(): the DataFrame mixins override it
+        # to format the rows, and their fetchall() formats this result again
+        return list(SSCursor.fetchall_unbuffered(self))
 
     def fetchall_unbuffered(self):
         """
