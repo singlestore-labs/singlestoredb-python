@@ -95,12 +95,13 @@ def escape_float(
     nan_as_null: bool = False,
     inf_as_null: bool = False,
 ) -> str:
-    s = repr(value)
+    # Not repr(), which is 'np.float64(1.5)' for a NumPy 2 scalar
+    s = str(value)
     if s == 'nan':
         if nan_as_null:
             return 'NULL'
         raise ProgrammingError(0, '%s can not be used with SingleStoreDB' % s)
-    if s == 'inf':
+    if s in ('inf', '-inf'):
         if inf_as_null:
             return 'NULL'
         raise ProgrammingError(0, '%s can not be used with SingleStoreDB' % s)
