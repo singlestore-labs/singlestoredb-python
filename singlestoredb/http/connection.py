@@ -1032,7 +1032,7 @@ class Connection(connection.Connection):
             ssl_key = kwargs.get('ssl_key', get_option('ssl_key'))
             ssl_cert = kwargs.get('ssl_cert', get_option('ssl_cert'))
             if ssl_key and ssl_cert:
-                self._sess.cert = (ssl_key, ssl_cert)
+                self._sess.cert = (ssl_cert, ssl_key)
             elif ssl_cert:
                 self._sess.cert = ssl_cert
 
