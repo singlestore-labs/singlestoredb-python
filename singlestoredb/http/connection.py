@@ -256,6 +256,18 @@ if has_numpy:
 
     encoders[np.ndarray] = encode_ndarray
 
+    def convert_numpy_number(arg: Any) -> Any:
+        """Convert a NumPy number to the Python type the JSON encoder knows."""
+        if isinstance(arg, np.bool_):
+            return bool(arg)
+        # np.timedelta64 is a subclass of np.integer
+        if isinstance(arg, np.integer) and not isinstance(arg, np.timedelta64):
+            return int(arg)
+        if isinstance(arg, np.floating):
+            # float(np.float32(0.1)) is 0.10000000149011612; through str() it is 0.1
+            return float(str(arg))
+        return arg
+
 if has_pygeos:
     encoders[pygeos.Geometry] = pygeos.io.to_wkt
 
@@ -281,6 +293,8 @@ def convert_special_type(
     func = encoders.get(dtype, None)
     if func is not None:
         return func(arg)  # type: ignore
+    if has_numpy:
+        return convert_numpy_number(arg)
     return arg
 
 
