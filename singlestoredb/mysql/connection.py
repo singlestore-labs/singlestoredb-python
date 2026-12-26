@@ -629,13 +629,15 @@ class Connection(BaseConnection):
 
         if self.connection_params['nan_as_null'] or \
                 self.connection_params['inf_as_null']:
-            float_encoder = self.encoders.get(float)
-            if float_encoder is not None:
-                self.encoders[float] = functools.partial(
-                    float_encoder,
-                    nan_as_null=self.connection_params['nan_as_null'],
-                    inf_as_null=self.connection_params['inf_as_null'],
-                )
+            for dtype, encoder in list(self.encoders.items()):
+                # NumPy floats have the same encoder as float
+                if encoder is not None and \
+                        (dtype is float or encoder is converters.escape_float):
+                    self.encoders[dtype] = functools.partial(
+                        encoder,
+                        nan_as_null=self.connection_params['nan_as_null'],
+                        inf_as_null=self.connection_params['inf_as_null'],
+                    )
 
         from .. import __version__ as VERSION_STRING
 
