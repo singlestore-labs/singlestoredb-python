@@ -10,6 +10,12 @@ import requests
 
 import singlestoredb as s2
 
+try:
+    import numpy as np
+    has_numpy = True
+except ImportError:
+    has_numpy = False
+
 
 def _result(*ids):
     return {
@@ -135,6 +141,49 @@ class TestHTTPCursorPosition(unittest.TestCase):
         assert cur.fetchone() == (2,)
         assert cur.fetchall() == [(3,)]
         self.assert_exhausted(cur)
+
+
+@unittest.skipUnless(has_numpy, 'requires numpy')
+class TestHTTPNumpyParameters(unittest.TestCase):
+
+    def _send(self, *params):
+        """Return the arguments as the server reads them from the JSON body."""
+        response = mock.Mock(
+            status_code=200, text=json.dumps({'results': [_result()], 'rowsAffected': 1}),
+        )
+        with mock.patch.object(requests.Session, 'post', return_value=response) as post:
+            with s2.connect('http://user:pw@localhost:9000') as conn:
+                conn.cursor().execute('SELECT ' + ', '.join(['%s'] * len(params)), params)
+        body = json.dumps(post.call_args.kwargs['json'], allow_nan=False)
+        return json.loads(body)['args']
+
+    def test_integers(self):
+        for name in (
+            'int8', 'int16', 'int32', 'int64', 'uint8', 'uint16', 'uint32', 'uint64',
+        ):
+            with self.subTest(dtype=name):
+                info = np.iinfo(name)
+                values = [getattr(np, name)(x) for x in (info.min, 5, info.max)]
+                assert self._send(*values) == [int(info.min), 5, int(info.max)]
+
+    def test_floats(self):
+        for name in ('float16', 'float32', 'float64'):
+            with self.subTest(dtype=name):
+                dtype = getattr(np, name)
+                # 0.1 is the shortest decimal for the value in each of the types
+                assert self._send(dtype(1.5), dtype(0.1)) == [1.5, 0.1]
+
+    def test_booleans(self):
+        out = self._send(np.bool_(True), np.bool_(False))
+        assert out[0] is True
+        assert out[1] is False
+
+    def test_durations_are_not_integers(self):
+        from singlestoredb.http.connection import convert_numpy_number
+
+        # np.timedelta64 is a subclass of np.integer
+        duration = np.timedelta64(5, 's')
+        assert convert_numpy_number(duration) is duration
 
 
 if __name__ == '__main__':
