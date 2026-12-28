@@ -1124,9 +1124,11 @@ class Connection(connection.Connection):
         else:
             auth = (None, None)  # type: ignore
 
-        # If it's just a password change, we don't need to reconnect
+        # Refresh Basic auth for the next request without replacing the session.
         if (curr_url.hostname, curr_url.port, auth[0], self._database) == \
                 (out['host'], out['port'], out['user'], out.get('database')):
+            if out.get('password') is not None:
+                self._sess.auth = (out['user'], out['password'])
             return
 
         try:
