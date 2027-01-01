@@ -133,6 +133,12 @@ _integrity_errors = set([
     1826,  # ER_DUP_CONSTRAINT_NAME
 ])
 
+# Statements that return rows, after any leading comments and parentheses
+_returns_rows_re = re.compile(
+    r'(?:\s|\(|(?:--|#)[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*'
+    r'(?:select|show|call|echo|describe|with)\b', flags=re.I,
+)
+
 
 def get_precision_scale(type_code: str) -> Tuple[Optional[int], Optional[int]]:
     """Parse the precision and scale from a data type."""
@@ -539,7 +545,7 @@ class Cursor(connection.Cursor):
             raise ProgrammingError(errno=2048, msg='Connection is closed.')
 
         sql_type = 'exec'
-        if re.match(r'^\s*(select|show|call|echo|describe|with)\s+', oper, flags=re.I):
+        if _returns_rows_re.match(oper):
             self._expect_results = True
             sql_type = 'query'
 
