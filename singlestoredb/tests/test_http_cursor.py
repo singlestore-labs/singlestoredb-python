@@ -18,6 +18,57 @@ def _result(*ids):
     }
 
 
+class TestHTTPCursorEndpoint(unittest.TestCase):
+
+    def _execute(self, query):
+        """Run a query and return the cursor and the endpoint it was sent to."""
+        with mock.patch.object(requests.Session, 'post') as post:
+            post.return_value = mock.Mock(
+                status_code=200,
+                text=json.dumps({'results': [_result(1)], 'rowsAffected': 1}),
+            )
+            conn = s2.connect('http://user:pw@localhost:9000', results_type='tuples')
+            cur = conn.cursor()
+            cur.execute(query)
+        assert post.call_args[1]['json']['sql'] == query
+        return cur, post.call_args[0][0].split('/api/v2/')[-1]
+
+    def test_statements_that_return_rows(self):
+        for query in [
+            'SELECT 1',
+            '  select\n1',
+            'SELECT*FROM t',
+            'SELECT/* all */ 1',
+            '-- note\nSELECT 1',
+            '# note\n-- insert\n\nSELECT 1',
+            '/* a * b\n ** note **/ SELECT 1',
+            '/**//* note */SELECT 1',
+            '(SELECT 1) UNION (SELECT 2)',
+            '( /* note */ (SELECT 1))',
+            '-- note\nWITH a AS (SELECT 1) SELECT * FROM a',
+            '/* note */ SHOW TABLES',
+        ]:
+            with self.subTest(query=query):
+                cur, endpoint = self._execute(query)
+                assert endpoint == 'query/tuples'
+                assert cur.fetchall() == [(1,)]
+
+    def test_statements_that_do_not_return_rows(self):
+        for query in [
+            'INSERT INTO t VALUES (1)',
+            'INSERT INTO t SELECT 1',
+            '-- SELECT 1\nINSERT INTO t VALUES (1)',
+            '/* SELECT 1 */ DELETE FROM t',
+            '/* a */ UPDATE t SET a = 1 /* b */ -- SELECT 1',
+            '-- SELECT 1',
+        ]:
+            with self.subTest(query=query):
+                cur, endpoint = self._execute(query)
+                assert endpoint == 'exec'
+                with self.assertRaises(s2.ProgrammingError):
+                    cur.fetchall()
+
+
 class TestHTTPCursorPosition(unittest.TestCase):
 
     def _respond(self, *results):
