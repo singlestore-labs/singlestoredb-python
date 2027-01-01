@@ -1041,7 +1041,7 @@ class Connection(connection.Connection):
                 self._sess.verify = ssl_ca
 
             ssl_verify_cert = kwargs.get('ssl_verify_cert', True)
-            if not ssl_verify_cert:
+            if ssl_verify_cert is False:
                 self._sess.verify = False
 
         if kwargs.get('multi_statements', False):

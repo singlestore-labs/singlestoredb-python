@@ -163,7 +163,7 @@ def build_params(**kwargs: Any) -> Dict[str, Any]:
     if 'user' not in out and not out.get('password', None):
         out.pop('password', None)
 
-    if out.get('ssl_ca', '') and not out.get('ssl_verify_cert', None):
+    if out.get('ssl_ca', '') and out.get('ssl_verify_cert', None) is None:
         out['ssl_verify_cert'] = True
 
     return out
