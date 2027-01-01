@@ -1389,7 +1389,12 @@ class Connection(BaseConnection):
             '<iIB23s', self.client_flag, MAX_PACKET_LEN, charset_id, b'',
         )
 
-        if self.ssl and self.server_capabilities & CLIENT.SSL:
+        if self.ssl:
+            if not self.server_capabilities & CLIENT.SSL:
+                raise err.OperationalError(
+                    CR.CR_SSL_CONNECTION_ERROR,
+                    'SSL was requested, but the server does not support SSL',
+                )
             self.write_packet(data_init)
 
             hostname = self.host
